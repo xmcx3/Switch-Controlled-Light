@@ -4,74 +4,82 @@
         "step": {
             "user": {
                 "title": "Switch Controlled Light",
-                "description": "Create a switch group that controls one or more lights. The virtual lights are only on when every selected switch is on; state, brightness, color and effects mirror the chosen light entities. You will add the first controlled light in the next step.",
+                "description": "Create a switch group that controls one or more lights. The virtual lights are only on when every selected switch is on; state, brightness, color and effects mirror the chosen light entities. You will add the controlled lights in the next step.",
                 "data": {
                     "name": "Name",
                     "switches": "Required switches",
-                    "timer": "Auto-close timer (optional)"
+                    "timer": "Auto-close timer (optional)",
+                    "name_suffix": "Virtual light name suffix"
+                }
+            },
+            "light": {
+                "title": "Controlled lights",
+                "description": "Select the lights controlled by the switch group of {name}. Each selected light becomes its own virtual light.",
+                "data": {
+                    "control_lights": "Controlled lights",
+                    "hide_control_light": "Hide the controlled lights in the UI"
                 }
             }
         },
         "abort": {
             "already_configured": "This switch controlled light is already configured."
+        },
+        "error": {
+            "no_control_light": "Select at least one controlled light."
         }
     },
     "options": {
         "step": {
             "init": {
                 "title": "Switch Controlled Light",
-                "description": "Update the switches and optional auto-close timer. To delete a single controlled light, select it under \"Controlled light to delete\" and confirm in the next step. Deleting a light only removes that light; to remove the whole switch group, delete this integration entry instead.",
+                "description": "Update the switches, the optional auto-close timer and the virtual light name suffix. Use \"Add light\" and \"Remove light\" in the menu of this integration to add or remove controlled lights.",
                 "data": {
                     "switches": "Required switches",
                     "timer": "Auto-close timer (optional)",
-                    "delete_light": "Controlled light to delete (optional)"
-                }
-            },
-            "delete_light": {
-                "title": "Delete controlled light",
-                "description": "Delete {name}? Only this controlled light is removed. The switch group and its other lights are kept.",
-                "data": {
-                    "confirm_delete": "Yes, delete this controlled light"
+                    "name_suffix": "Virtual light name suffix"
                 }
             }
-        },
-        "error": {
-            "delete_not_confirmed": "Confirm the deletion to remove the controlled light.",
-            "light_not_found": "The selected controlled light no longer exists."
         }
     },
     "config_subentries": {
-        "light": {
-            "entry_type": "Controlled light",
+        "add_light": {
             "initiate_flow": {
-                "user": "Add controlled light"
+                "user": "Add light"
             },
             "step": {
                 "user": {
-                    "title": "Add controlled light",
-                    "description": "Add another light to the switch group of {name}.",
+                    "title": "Add light",
+                    "description": "Select the lights to add to this switch group. Each selected light becomes its own virtual light.",
                     "data": {
-                        "name": "Name",
-                        "control_lights": "Controlled light"
+                        "add_lights": "Lights to add",
+                        "hide_control_light": "Hide the added controlled lights in the UI"
                     }
-                },
-                "reconfigure": {
-                    "title": "Edit controlled light",
-                    "description": "Change the light controlled by the switch group of {name}.",
-                    "data": {
-                        "name": "Name",
-                        "control_lights": "Controlled light"
-                    }
-                },
-                "delete": {
-                    "title": "Delete controlled light",
-                    "description": "Delete the controlled light {name}? Only this light is removed. The switch group and its other lights are kept."
                 }
             },
             "abort": {
-                "already_configured": "This light is already controlled by this switch group.",
-                "reconfigure_successful": "The controlled light was updated.",
-                "delete_successful": "The controlled light was deleted."
+                "lights_added": "The controlled lights were added.",
+                "no_control_light": "Select at least one controlled light."
+            },
+            "error": {
+                "already_configured": "This light is already controlled by this switch group."
+            }
+        },
+        "remove_light": {
+            "initiate_flow": {
+                "user": "Remove light"
+            },
+            "step": {
+                "user": {
+                    "title": "Remove light",
+                    "description": "Select the lights to remove from this switch group. Removing a controlled light deletes its virtual light and makes the controlled light visible again.",
+                    "data": {
+                        "remove_lights": "Controlled lights to remove"
+                    }
+                }
+            },
+            "abort": {
+                "lights_removed": "The controlled lights were removed.",
+                "no_lights": "This switch group has no controlled lights."
             }
         }
     }

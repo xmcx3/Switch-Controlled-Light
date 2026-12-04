@@ -7,14 +7,43 @@ from homeassistant.const import Platform
 DOMAIN = "switch_controlled_light"
 PLATFORMS: list[Platform] = [Platform.LIGHT]
 
+CONFIG_ENTRY_VERSION = 3
+CONFIG_ENTRY_MINOR_VERSION = 1
+
 CONF_CLOSE_TIMER = "timer"
-CONF_CONFIRM_DELETE = "confirm_delete"
 CONF_CONTROL_LIGHTS = "control_lights"
-CONF_DELETE_LIGHT = "delete_light"
 CONF_SWITCHES = "switches"
 
-# Subentry type holding a single controlled light. A config entry may own
-# several of these so one switch group can drive multiple lights.
+# Whether the controlled light itself is hidden in the UI. The virtual light
+# mirrors the controlled light, so showing both is confusing. Hiding only
+# affects the UI: the controlled light keeps working and can still be called.
+CONF_HIDE_CONTROL_LIGHT = "hide_control_light"
+
+# Suffix appended to the controlled light's friendly name to tell the virtual
+# light apart from it. Configurable per config entry.
+CONF_NAME_SUFFIX = "name_suffix"
+
+# Options flow: controlled lights to add or remove in the manage step.
+CONF_ADD_LIGHTS = "add_lights"
+CONF_REMOVE_LIGHTS = "remove_lights"
+
+# Subentry types used for the "add light" and "remove light" menu items of the
+# config entry. The subentry flow never stores anything in a subentry: it only
+# exists because Home Assistant builds the entry's menu from the supported
+# subentry types, and that is the only way an integration can add its own menu
+# items next to the built-in ones.
+SUBENTRY_TYPE_ADD_LIGHT = "add_light"
+SUBENTRY_TYPE_REMOVE_LIGHT = "remove_light"
+
+# Default suffix used when none is configured or the configured one is blank.
+# The fullwidth brackets are intentional: the suffix is shown next to the
+# controlled light's name, where they read better than ASCII brackets.
+DEFAULT_NAME_SUFFIX = "（受控）"  # noqa: RUF001
+
+# Subentry type used by version 1 and 2 entries. Version 3 entries no longer
+# use subentries for their controlled lights, but the migration still reads and
+# removes them. This is unrelated to the add/remove light menu items above,
+# which never store anything in a subentry.
 SUBENTRY_TYPE_LIGHT = "light"
 
 # Event fired by the timer integration when a timer finishes. The constant

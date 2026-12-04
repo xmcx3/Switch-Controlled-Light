@@ -8,7 +8,7 @@ from types import MappingProxyType
 from typing import Any
 
 from homeassistant.components import switch as switch_domain
-from homeassistant.config_entries import ConfigEntry, ConfigSubentry
+from homeassistant.config_entries import ConfigEntry, ConfigSubentry, UnknownSubEntry
 from homeassistant.const import ATTR_ENTITY_ID, CONF_NAME, Platform
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.data_entry_flow import AbortFlow
@@ -21,11 +21,24 @@ from homeassistant.helpers.typing import ConfigType
 from .const import (
     CONF_CLOSE_TIMER,
     CONF_CONTROL_LIGHTS,
+    CONF_HIDE_CONTROL_LIGHT,
+    CONF_NAME_SUFFIX,
     CONF_SWITCHES,
+    CONFIG_ENTRY_MINOR_VERSION,
+    CONFIG_ENTRY_VERSION,
+    DEFAULT_NAME_SUFFIX,
     DOMAIN,
     EVENT_TIMER_FINISHED,
     PLATFORMS,
     SUBENTRY_TYPE_LIGHT,
+)
+from .helper import (
+    ControlledLight,
+    async_attach_to_controlled_devices,
+    async_sync_control_light_visibility,
+    async_unhide_all_control_lights,
+    controlled_lights_of,
+    controlled_lights_to_options,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -38,14 +51,13 @@ class SharedConfig:
     name: str
     switch_entity_ids: list[str]
     timer_entity_id: str | None
+    name_suffix: str
+    control_lights: list[ControlledLight]
 
 
 type SwitchControlledLightConfigEntry = ConfigEntry[SharedConfig]
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-
-CONFIG_ENTRY_VERSION = 2
-CONFIG_ENTRY_MINOR_VERSION = 1
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -53,17 +65,27 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     return True
 
 
+def _name_suffix_of(entry: ConfigEntry) -> str:
+    """Return the configured name suffix, falling back to the default."""
+    suffix = entry.options.get(CONF_NAME_SUFFIX)
+    if isinstance(suffix, str) and suffix.strip():
+        return suffix
+    return DEFAULT_NAME_SUFFIX
+
+
 async def async_migrate_entry(hass: HomeAssistant, entry: SwitchControlledLightConfigEntry) -> bool:
-    """Migrate old config entries to the subentry based layout.
+    """Migrate old config entries to the current layout.
 
     Version 1 kept ``control_lights`` in ``entry.options``. Version 2 keeps the
     shared configuration (name, switches and timer) in ``entry.options`` and
-    moves the controlled light into one ``light`` subentry.
+    moves the controlled light into one ``light`` subentry. Version 3 stores the
+    controlled lights directly in ``entry.options`` and attaches the virtual
+    lights to the device of the light they mirror.
 
     Entries describing the same switch group (same set of switches and the same
     timer) are merged into one entry. The entry with the smallest ``entry_id``
     is kept as primary; its switches/timer/name win. The other entries' lights
-    become subentries of the primary and the duplicate entries are removed
+    become lights of the primary and the duplicate entries are removed
     asynchronously (never while this migration is holding the entry setup lock).
     """
     if entry.version > CONFIG_ENTRY_VERSION:
@@ -76,9 +98,31 @@ async def async_migrate_entry(hass: HomeAssistant, entry: SwitchControlledLightC
         return False
 
     if entry.version == CONFIG_ENTRY_VERSION:
-        # Already migrated; never touch a version 2 entry.
+        # Already migrated; never touch a current version entry.
         return True
 
+    if entry.version == 1 and not await _async_migrate_v1_to_v2(hass, entry):
+        return False
+
+    # Version 2 keeps the controlled lights in subentries; version 3 keeps them
+    # in the entry options. The virtual lights also move to the device of the
+    # light they mirror, which happens when the entry is set up.
+    _async_migrate_v2_to_v3(hass, entry)
+
+    hass.config_entries.async_update_entry(
+        entry,
+        version=CONFIG_ENTRY_VERSION,
+        minor_version=CONFIG_ENTRY_MINOR_VERSION,
+    )
+
+    _LOGGER.debug("Migrated config entry %s to version %s", entry.entry_id, CONFIG_ENTRY_VERSION)
+    return True
+
+
+async def _async_migrate_v1_to_v2(
+    hass: HomeAssistant, entry: SwitchControlledLightConfigEntry
+) -> bool:
+    """Move the controlled light of a version 1 entry into a subentry."""
     options = dict(entry.options)
     control_light = options.pop(CONF_CONTROL_LIGHTS, None)
 
@@ -141,18 +185,106 @@ async def async_migrate_entry(hass: HomeAssistant, entry: SwitchControlledLightC
                 duplicate.entry_id,
             )
 
-    hass.config_entries.async_update_entry(
-        entry,
-        version=CONFIG_ENTRY_VERSION,
-        minor_version=CONFIG_ENTRY_MINOR_VERSION,
-        options=options,
-    )
+    hass.config_entries.async_update_entry(entry, options=options)
 
     for duplicate in merged_duplicates:
         _schedule_entry_removal(hass, duplicate.entry_id)
 
     _LOGGER.debug("Migrated config entry %s to version 2", entry.entry_id)
     return True
+
+
+def _async_migrate_v2_to_v3(hass: HomeAssistant, entry: SwitchControlledLightConfigEntry) -> None:
+    """Move the controlled lights of the light subentries into entry options.
+
+    Version 2 kept the controlled lights in subentries, version 3 keeps them in
+    the entry options. The virtual entities are re-keyed and detached from their
+    subentry *before* the subentries are removed. ``async_remove_subentry``
+    clears the entities that still carry the subentry id, so removing the
+    subentries first would delete the virtual lights.
+    """
+    registry = entity_registry.async_get(hass)
+    merged: list[ControlledLight] = []
+    seen: set[str] = set()
+    subentries_to_remove = list(entry.subentries.values())
+
+    for subentry in entry.get_subentries_of_type(SUBENTRY_TYPE_LIGHT):
+        hide = bool(subentry.data.get(CONF_HIDE_CONTROL_LIGHT, True))
+        for light in controlled_lights_of(subentry):
+            control_light = light.entity_id
+            _async_rekey_virtual_light(
+                registry,
+                entry,
+                subentry.subentry_id,
+                control_light,
+            )
+            if control_light in seen:
+                # Several subentries could hold the same light. Keep the first
+                # occurrence; the duplicate virtual entity was removed while
+                # re-keying it.
+                continue
+            seen.add(control_light)
+            merged.append(ControlledLight(control_light, hide))
+
+    options = dict(entry.options)
+    options[CONF_CONTROL_LIGHTS] = controlled_lights_to_options(merged)
+    hass.config_entries.async_update_entry(entry, options=options)
+
+    # Critical ordering: every entity was re-keyed with config_subentry_id set
+    # to None above, so removing the subentries can no longer delete them.
+    for subentry in subentries_to_remove:
+        try:
+            hass.config_entries.async_remove_subentry(entry, subentry.subentry_id)
+        except UnknownSubEntry:
+            _LOGGER.debug(
+                "Subentry %s of config entry %s was already removed",
+                subentry.subentry_id,
+                entry.entry_id,
+            )
+
+
+def _async_rekey_virtual_light(
+    registry: entity_registry.EntityRegistry,
+    entry: ConfigEntry,
+    subentry_id: str,
+    control_light: str,
+) -> None:
+    """Point a virtual light at the entry-level unique id, keeping its entity id."""
+    old_unique_ids = (
+        # Version 2 used the subentry id alone.
+        f"{entry.entry_id}_{subentry_id}",
+        # A subentry could hold a list of controlled lights; the unique id
+        # then contained the controlled light as well.
+        f"{entry.entry_id}_{subentry_id}_{control_light}",
+    )
+    entity_id = next(
+        (
+            found
+            for old_unique_id in old_unique_ids
+            if (found := registry.async_get_entity_id(Platform.LIGHT, DOMAIN, old_unique_id))
+            is not None
+        ),
+        None,
+    )
+    if entity_id is None:
+        return
+
+    new_unique_id = f"{entry.entry_id}_{control_light}"
+    existing_entity_id = registry.async_get_entity_id(Platform.LIGHT, DOMAIN, new_unique_id)
+    if existing_entity_id == entity_id:
+        # Already migrated; only detach it from the subentry.
+        registry.async_update_entity(entity_id, config_subentry_id=None)
+        return
+    if existing_entity_id is not None:
+        # Duplicate controlled light across subentries: the first one is kept.
+        registry.async_remove(entity_id)
+        return
+
+    registry.async_update_entity(
+        entity_id,
+        new_unique_id=new_unique_id,
+        config_subentry_id=None,
+    )
 
 
 def _shared_config_key(entry: ConfigEntry) -> tuple[frozenset[str], str | None]:
@@ -185,7 +317,7 @@ def _async_duplicate_entries(hass: HomeAssistant, entry: ConfigEntry) -> list[Co
 
 def _light_configs(entry: ConfigEntry) -> list[tuple[dict[str, Any], str, str | None]]:
     """Return the controlled lights of an entry, before or after migration."""
-    if entry.version >= CONFIG_ENTRY_VERSION:
+    if entry.version >= 2:
         return [
             (dict(subentry.data), subentry.title, subentry.unique_id)
             for subentry in entry.get_subentries_of_type(SUBENTRY_TYPE_LIGHT)
@@ -209,7 +341,7 @@ def _async_merge_lights(hass: HomeAssistant, source: ConfigEntry, target: Config
     Returns True when every light is present on ``target`` (either added now or
     already present). A light already present is skipped, which keeps merging
     idempotent and handles two entries controlling the same light without a
-    duplicate subentry unique id.
+    duplicate.
     """
     merged = True
     for data, title, unique_id in _light_configs(source):
@@ -225,6 +357,11 @@ def _async_add_merged_light(
     unique_id: str | None,
 ) -> bool:
     """Add a controlled light to ``target`` unless it is already there."""
+    lights = controlled_lights_of(data)
+
+    if target.version >= CONFIG_ENTRY_VERSION:
+        return _async_merge_lights_into_options(hass, target, lights)
+
     if unique_id is not None and any(
         subentry.unique_id == unique_id for subentry in target.subentries.values()
     ):
@@ -261,6 +398,35 @@ def _async_add_merged_light(
             exc_info=True,
         )
         return False
+    return True
+
+
+def _async_merge_lights_into_options(
+    hass: HomeAssistant,
+    target: ConfigEntry,
+    lights: list[ControlledLight],
+) -> bool:
+    """Append controlled lights to a version 3 entry's options."""
+    current = controlled_lights_of(target)
+    existing = {light.entity_id for light in current}
+    added = False
+    for light in lights:
+        if light.entity_id in existing:
+            _LOGGER.warning(
+                "Skipping duplicate controlled light %s while merging into config entry %s",
+                light.entity_id,
+                target.entry_id,
+            )
+            continue
+        existing.add(light.entity_id)
+        current.append(light)
+        added = True
+
+    if added:
+        options = dict(target.options)
+        options[CONF_CONTROL_LIGHTS] = controlled_lights_to_options(current)
+        hass.config_entries.async_update_entry(target, options=options)
+
     return True
 
 
@@ -320,11 +486,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     name: str = str(options.get(CONF_NAME) or entry.title)
     timer_entity_id: str | None = options.get(CONF_CLOSE_TIMER)
     switch_entity_ids: list[str] = list(options.get(CONF_SWITCHES, []))
+    control_lights = controlled_lights_of(entry)
 
     entry.runtime_data = SharedConfig(
         name=name,
         switch_entity_ids=switch_entity_ids,
         timer_entity_id=timer_entity_id,
+        name_suffix=_name_suffix_of(entry),
+        control_lights=control_lights,
     )
 
     async def auto_close_switch(event: Event) -> None:
@@ -340,12 +509,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if timer_entity_id:
         entry.async_on_unload(hass.bus.async_listen(EVENT_TIMER_FINISHED, auto_close_switch))
 
-    # Subentries and options are edited through flows which update the entry
+    # Options are edited through the options flow, which updates the entry
     # directly, so reload on any entry update to (re)build entities.
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _async_remove_legacy_shared_device(hass, entry)
+    async_attach_to_controlled_devices(hass, entry)
+    async_sync_control_light_visibility(hass, entry)
     return True
 
 
@@ -354,8 +525,9 @@ def _async_remove_legacy_shared_device(hass: HomeAssistant, entry: ConfigEntry) 
     """Remove the empty shared device left behind by older versions.
 
     Older versions attached every light to one device identified by
-    ``(DOMAIN, entry_id)``. The per-light device model uses the subentry id as
-    identifier instead, so the old device stays behind as an empty shell.
+    ``(DOMAIN, entry_id)``. The current model attaches the virtual light to the
+    device of the controlled light, so the old device stays behind as an empty
+    shell.
 
     The device is removed only if all of the following hold, so a device still
     in use can never be deleted:
@@ -401,7 +573,7 @@ async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> Non
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Clear the subentries of a removed config entry.
+    """Restore the controlled lights and clear stale subentries.
 
     ``ConfigEntries._async_remove`` deletes the entry from ``_entries`` before
     calling this hook, so ``async_remove_subentry`` cannot be used here: it
@@ -414,9 +586,13 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     lingering in memory.
 
     This intentionally is not done in ``async_unload_entry``: unloading also
-    happens on every reload (including our own options/subentry reloads), where
-    clearing the subentries would destroy the integration's configuration.
+    happens on every reload (including our own options reloads), where clearing
+    the subentries would destroy the integration's configuration.
     """
+    # The controlled lights were hidden by this integration; they have to
+    # become visible again now that the integration is gone.
+    async_unhide_all_control_lights(hass, entry)
+
     if not entry.subentries:
         return
     try:

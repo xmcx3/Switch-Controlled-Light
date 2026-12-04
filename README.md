@@ -19,6 +19,12 @@ and effects — but is only considered *on* when every selected switch is on.
 - Reports `available` only when every tracked entity is available.
 - Optional auto-close timer that switches the controlled switches off when the
   timer finishes.
+- One switch group can drive any number of lights.
+- The virtual light lives on the same device as the light it mirrors, so both
+  show up together in the device page.
+- The controlled light can be hidden in the UI, so only the virtual light is
+  visible. Hiding only affects the UI: the controlled light keeps working and
+  can still be called from automations.
 - Bronze-tier Home Assistant quality scale: config flow, options flow,
   tests, translations.
 
@@ -49,22 +55,39 @@ You will be asked for:
   virtual lights to report `on`.
 - **Auto-close timer (optional)** — a `timer.*` entity that is restarted on
   every on/off action; when it finishes, the required switches are turned off.
+- **Virtual light name suffix (optional)** — appended to the controlled light's
+  name to tell the virtual light apart from it. Defaults to `（受控）`.
 
-You are then asked for the first controlled light:
+In the second step you choose the controlled lights:
 
-- **Name** — the friendly name for this virtual light.
-- **Controlled light** — the underlying light entity whose state is mirrored.
+- **Controlled lights** — one or more light entities whose state is mirrored.
+  Each of them becomes its own virtual light entity.
+- **Hide the controlled lights in the UI** — hides the selected controlled
+  lights so only the virtual lights are visible. This one checkbox applies to
+  all lights selected in the step. Enabled by default.
 
-The switch group is configured once and can drive any number of lights. Use
-*Add light* on the integration's device page to attach another controlled light
-to the same switches and timer. All lights of a switch group share the group's
-device, and each one is its own virtual light entity that can be turned on or
-off independently.
+The switch group is configured once and can drive any number of lights. All
+lights of a switch group share the group's switches and timer, and each one is
+its own virtual light entity that can be turned on or off independently.
 
-To delete a single controlled light without removing the switch group, open the
-integration's *Configure* dialog, select the light under *Controlled light to
-delete* and confirm. Removing the whole integration entry deletes the switch
-group and all of its lights.
+Each virtual light is named after the light it mirrors, followed by the
+configured suffix, for example `Kitchen Ceiling（受控）`. The virtual light
+attaches to the device of the controlled light, so it appears next to it in the
+device page. When the controlled light has no device (a YAML or template
+light), the virtual light stays without a device.
+
+To add or remove controlled lights without deleting the switch group, use the
+integration's menu:
+
+- **添加灯 / Add light** — pick one or more lights to add to the switch group.
+  Each of them becomes its own virtual light. A checkbox decides whether the
+  added lights are hidden in the UI.
+- **删除灯 / Remove light** — pick the controlled lights to remove from the
+  switch group. Removing a controlled light deletes its virtual light and makes
+  the controlled light visible again.
+
+Removing the whole integration entry deletes the switch group and all of its
+lights, and also makes all controlled lights visible again.
 
 ## Limitations
 

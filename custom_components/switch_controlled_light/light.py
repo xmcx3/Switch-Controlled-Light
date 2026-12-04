@@ -29,9 +29,10 @@ from homeassistant.components.light import (
     LightEntity,
     LightEntityFeature,
 )
-from homeassistant.config_entries import ConfigEntry, ConfigSubentry
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     ATTR_ENTITY_ID,
+    ATTR_FRIENDLY_NAME,
     STATE_OFF,
     STATE_ON,
     STATE_UNAVAILABLE,
@@ -42,12 +43,12 @@ from homeassistant.core import (
     HomeAssistant,
     callback,
 )
-from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event
 
 from . import SharedConfig
-from .const import CONF_CONTROL_LIGHTS, DOMAIN, SUBENTRY_TYPE_LIGHT
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -76,51 +77,46 @@ async def async_setup_entry(
 ) -> None:
     """Set up Switch Controlled Light from a config entry.
 
-    One virtual light entity is created per ``light`` subentry, all of them
+    One virtual light entity is created per controlled light, all of them
     sharing the entry's switches and optional timer.
     """
     shared: SharedConfig = entry.runtime_data
 
-    for subentry in entry.get_subentries_of_type(SUBENTRY_TYPE_LIGHT):
-        control_light_entity_id = subentry.data.get(CONF_CONTROL_LIGHTS)
-        if not isinstance(control_light_entity_id, str) or not control_light_entity_id:
-            _LOGGER.warning(
-                "Skipping light subentry %s of %s: no controlled light configured",
-                subentry.subentry_id,
+    if not shared.control_lights:
+        _LOGGER.warning(
+            "Config entry %s has no controlled light configured; no virtual light is created",
+            entry.entry_id,
+        )
+        return
+
+    async_add_entities(
+        [
+            SwitchControlledLight(
+                hass,
+                shared,
+                light.entity_id,
                 entry.entry_id,
             )
-            continue
-
-        # Each light subentry owns its own device. HA's device registry only
-        # allows a device to belong to one config subentry (see
-        # ``helpers/device_registry.py``), so multiple lights cannot share one
-        # device. Registering the entities with their subentry id also keeps the
-        # device and the entities attributed to the same subentry in the UI.
-        async_add_entities(
-            [
-                SwitchControlledLight(
-                    hass,
-                    shared,
-                    subentry,
-                    control_light_entity_id,
-                    entry.entry_id,
-                )
-            ],
-            config_subentry_id=subentry.subentry_id,
-        )
+            for light in shared.control_lights
+        ],
+        config_subentry_id=None,
+    )
 
 
 class SwitchControlledLight(LightEntity):
     """Representation of a Switch Controlled Light."""
 
     _attr_should_poll = False
-    _attr_has_entity_name = True
+
+    # The entity is attached to the controlled light's own device, so the
+    # device name must not be prefixed to the entity name. The name is built
+    # from the controlled light's friendly name instead.
+    _attr_has_entity_name = False
 
     def __init__(
         self,
         hass: HomeAssistant,
         shared: SharedConfig,
-        subentry: ConfigSubentry,
         control_light_entity_id: str,
         entry_id: str,
     ) -> None:
@@ -129,22 +125,32 @@ class SwitchControlledLight(LightEntity):
         self._switch_entity_ids = shared.switch_entity_ids
         self._control_light_entity_id = control_light_entity_id
         self._timer_id = shared.timer_entity_id
+        self._name_suffix = shared.name_suffix
 
         # Until the controlled light has reported state we cannot derive
         # accurate capabilities; fall back to on/off as the safe default.
         self._attr_color_mode: ColorMode | str | None = ColorMode.UNKNOWN
         self._attr_supported_color_modes: set[ColorMode | str] | None = {ColorMode.ONOFF}
 
-        # Each light has its own device, attributed to its config subentry, so
-        # the device page groups it under the right "light" subentry. The
-        # device name is the per-light subentry title.
-        self._attr_name = subentry.title
-        self._attr_unique_id = f"{entry_id}_{subentry.subentry_id}"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, subentry.subentry_id)},
-            name=subentry.title,
-            manufacturer="Switch Controlled Light",
-        )
+        # The entity attaches to the device of the controlled light instead of
+        # creating a device of its own, so it shows up next to the light it
+        # mirrors. The device is resolved right away because the entity
+        # platform reads ``device_entry`` before the entity is added.
+        self._attach_to_controlled_device()
+
+        # The name is derived from the controlled light's friendly name. It has
+        # to be known before the entity is registered, because the registry
+        # stores it as the original name and prefixes the device name to it.
+        # When the controlled light has no friendly name yet, the entity id is
+        # used and the name is derived later on.
+        name = self._build_name()
+        self._attr_name = name if name is not None else control_light_entity_id
+        self._name_from_controlled_light = name is not None
+
+        # The unique id stays stable across the migration to version 3 so
+        # existing registry entries (and the entity ids users reference in
+        # their automations) are reused.
+        self._attr_unique_id = f"{entry_id}_{control_light_entity_id}"
         # The entity id follows the controlled light so the virtual light is
         # easy to correlate with the light it mirrors. A valid entity id with
         # this platform's domain is a suggestion, not a hard assignment: HA
@@ -176,6 +182,45 @@ class SwitchControlledLight(LightEntity):
         )
 
         self._update_state()
+        self._apply_registry_name()
+
+    def _apply_registry_name(self) -> None:
+        """Set the registry name so the device name is not prefixed.
+
+        The entity shares the device of the controlled light. Without an own
+        registry name, Home Assistant composes the display name from the device
+        name and the entity name. The registry name replaces that composition,
+        so the virtual light is shown with its own name only.
+        """
+        if self.registry_entry is None or self.registry_entry.name is not None:
+            # The user renamed the entity; keep their choice.
+            return
+        if not self._name_from_controlled_light:
+            return
+
+        er.async_get(self._hass).async_update_entity(
+            self.entity_id,
+            name=self._attr_name,
+        )
+
+    def _attach_to_controlled_device(self) -> None:
+        """Attach the entity to the device of the controlled light.
+
+        The virtual light lives on the same device as the light it mirrors, so
+        both show up together in the device page. When the controlled light has
+        no device (a YAML or template light, or one that is not loaded yet),
+        the entity stays without a device.
+        """
+        registry = er.async_get(self._hass)
+        controlled_entry = registry.async_get(self._control_light_entity_id)
+        if controlled_entry is None or controlled_entry.device_id is None:
+            return
+
+        device = dr.async_get(self._hass).async_get(controlled_entry.device_id)
+        if device is None:
+            return
+
+        self.device_entry = device
 
     @callback
     def _switch_state_changed(self, event: Event[EventStateChangedData]) -> None:
@@ -205,6 +250,8 @@ class SwitchControlledLight(LightEntity):
 
         self._attr_available = all(state.state != STATE_UNAVAILABLE for state in switch_states)
         self._attr_is_on = all(state.state == STATE_ON for state in all_states)
+
+        self._update_name()
 
         attrs = light_state.attributes
         self._attr_brightness = attrs.get(ATTR_BRIGHTNESS)
@@ -239,6 +286,43 @@ class SwitchControlledLight(LightEntity):
             if (features := attrs.get("supported_features")) is None
             else LightEntityFeature(features)
         )
+
+    def _build_name(self) -> str | None:
+        """Return the entity name built from the controlled light.
+
+        The suffix tells the virtual light apart from the controlled light it
+        mirrors. When the controlled light has no friendly name yet, ``None``
+        is returned so the caller can fall back to the entity id.
+        """
+        light_state = self._hass.states.get(self._control_light_entity_id)
+        if light_state is None:
+            return None
+        friendly_name = light_state.attributes.get(ATTR_FRIENDLY_NAME)
+        if not friendly_name:
+            return None
+        return f"{friendly_name}{self._name_suffix}"
+
+    @callback
+    def _update_name(self) -> None:
+        """Refresh the entity name from the controlled light.
+
+        The name is only refreshed while it was never derived from a
+        controlled light, so a name the user set in the registry is kept.
+        """
+        if self._name_from_controlled_light:
+            return
+
+        name = self._build_name()
+        if name is None:
+            return
+
+        self._attr_name = name
+        self._name_from_controlled_light = True
+
+        # The controlled light may only have reported its friendly name after
+        # the entity was added; the registry name has to follow.
+        if self.registry_entry is not None:
+            self._apply_registry_name()
 
     async def _restart_timer(self) -> None:
         """Restart the configured auto-close timer, if any."""

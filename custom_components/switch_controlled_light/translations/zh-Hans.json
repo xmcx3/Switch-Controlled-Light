@@ -4,74 +4,82 @@
         "step": {
             "user": {
                 "title": "开关控制灯",
-                "description": "创建一个开关组,用它控制一个或多个灯。只有当所有选中的开关都处于开启状态时,虚拟灯才会亮起;其状态、亮度、颜色和效果会镜像所选灯实体。下一步将添加第一个受控灯。",
+                "description": "创建一个开关组,用它控制一个或多个灯。只有当所有选中的开关都处于开启状态时,虚拟灯才会亮起;其状态、亮度、颜色和效果会镜像所选灯实体。下一步将选择受控灯。",
                 "data": {
                     "name": "名称",
                     "switches": "必需的开关",
-                    "timer": "自动关闭定时器(可选)"
+                    "timer": "自动关闭定时器(可选)",
+                    "name_suffix": "虚拟灯名称后缀"
+                }
+            },
+            "light": {
+                "title": "受控灯",
+                "description": "选择由「{name}」开关组控制的灯。每个选中的灯都会生成自己的虚拟灯。",
+                "data": {
+                    "control_lights": "受控灯",
+                    "hide_control_light": "在界面中隐藏受控灯"
                 }
             }
         },
         "abort": {
             "already_configured": "此开关控制灯已经配置过了。"
+        },
+        "error": {
+            "no_control_light": "请至少选择一个受控灯。"
         }
     },
     "options": {
         "step": {
             "init": {
                 "title": "开关控制灯",
-                "description": "更新所需的开关以及可选的自动关闭定时器。如果要删除单个受控灯,请在「要删除的受控灯」中选择它,并在下一步确认。删除受控灯只会移除该灯;如果要删除整个开关组,请删除此集成条目。",
+                "description": "更新所需的开关、可选的自动关闭定时器以及虚拟灯名称后缀。添加或移除受控灯请使用此集成菜单中的「添加灯」和「删除灯」。",
                 "data": {
                     "switches": "必需的开关",
                     "timer": "自动关闭定时器(可选)",
-                    "delete_light": "要删除的受控灯(可选)"
-                }
-            },
-            "delete_light": {
-                "title": "删除受控灯",
-                "description": "确定要删除 {name} 吗?只会移除这个受控灯,开关组及其他受控灯都会保留。",
-                "data": {
-                    "confirm_delete": "是,删除这个受控灯"
+                    "name_suffix": "虚拟灯名称后缀"
                 }
             }
-        },
-        "error": {
-            "delete_not_confirmed": "请先确认,才能删除受控灯。",
-            "light_not_found": "所选的受控灯已不存在。"
         }
     },
     "config_subentries": {
-        "light": {
-            "entry_type": "受控灯",
+        "add_light": {
             "initiate_flow": {
-                "user": "添加受控灯"
+                "user": "添加灯"
             },
             "step": {
                 "user": {
-                    "title": "添加受控灯",
-                    "description": "为 {name} 的开关组再添加一个灯。",
+                    "title": "添加灯",
+                    "description": "选择要添加到这个开关组的灯。每个选中的灯都会生成自己的虚拟灯。",
                     "data": {
-                        "name": "名称",
-                        "control_lights": "受控灯"
+                        "add_lights": "要添加的灯",
+                        "hide_control_light": "在界面中隐藏添加的受控灯"
                     }
-                },
-                "reconfigure": {
-                    "title": "编辑受控灯",
-                    "description": "更改 {name} 的开关组所控制的灯。",
-                    "data": {
-                        "name": "名称",
-                        "control_lights": "受控灯"
-                    }
-                },
-                "delete": {
-                    "title": "删除受控灯",
-                    "description": "确定要删除受控灯 {name} 吗?只会移除这个灯,开关组及其他受控灯都会保留。"
                 }
             },
             "abort": {
-                "already_configured": "此灯已由此开关组控制。",
-                "reconfigure_successful": "受控灯已更新。",
-                "delete_successful": "受控灯已删除。"
+                "lights_added": "已添加受控灯。",
+                "no_control_light": "请至少选择一个受控灯。"
+            },
+            "error": {
+                "already_configured": "此灯已由此开关组控制。"
+            }
+        },
+        "remove_light": {
+            "initiate_flow": {
+                "user": "删除灯"
+            },
+            "step": {
+                "user": {
+                    "title": "删除灯",
+                    "description": "选择要从这个开关组移除的灯。移除受控灯会删除它的虚拟灯,并让受控灯重新可见。",
+                    "data": {
+                        "remove_lights": "要移除的受控灯"
+                    }
+                }
+            },
+            "abort": {
+                "lights_removed": "已移除受控灯。",
+                "no_lights": "此开关组当前没有受控灯。"
             }
         }
     }
