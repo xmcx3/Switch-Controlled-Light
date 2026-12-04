@@ -16,24 +16,22 @@ from homeassistant.config_entries import (
     OptionsFlow,
     SubentryFlowResult,
 )
-from homeassistant.const import ATTR_FRIENDLY_NAME, CONF_NAME
+from homeassistant.const import CONF_NAME
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 
 from .const import (
-    CONF_ADD_LIGHTS,
     CONF_CLOSE_TIMER,
     CONF_CONTROL_LIGHTS,
     CONF_HIDE_CONTROL_LIGHT,
+    CONF_MAIN_ENTITY,
     CONF_NAME_SUFFIX,
-    CONF_REMOVE_LIGHTS,
     CONF_SWITCHES,
     CONFIG_ENTRY_MINOR_VERSION,
     CONFIG_ENTRY_VERSION,
     DEFAULT_NAME_SUFFIX,
     DOMAIN,
-    SUBENTRY_TYPE_ADD_LIGHT,
-    SUBENTRY_TYPE_REMOVE_LIGHT,
+    SUBENTRY_TYPE_EDIT_LIGHTS,
 )
 from .helper import (
     ControlledLight,
@@ -65,6 +63,7 @@ LIGHT_SCHEMA = probatio.Schema(
             selector.EntitySelectorConfig(domain=light_domain.DOMAIN, multiple=True)
         ),
         probatio.Optional(CONF_HIDE_CONTROL_LIGHT, default=True): selector.BooleanSelector(),
+        probatio.Optional(CONF_MAIN_ENTITY, default=True): selector.BooleanSelector(),
     }
 )
 
@@ -85,16 +84,6 @@ OPTIONS_SCHEMA = probatio.Schema(
     }
 )
 
-# The "add light" menu item of the config entry.
-ADD_LIGHT_SCHEMA = probatio.Schema(
-    {
-        probatio.Required(CONF_ADD_LIGHTS): selector.EntitySelector(
-            selector.EntitySelectorConfig(domain=light_domain.DOMAIN, multiple=True)
-        ),
-        probatio.Optional(CONF_HIDE_CONTROL_LIGHT, default=True): selector.BooleanSelector(),
-    }
-)
-
 
 def _control_lights_of(user_input: dict[str, Any]) -> list[str]:
     """Return the controlled light entity ids submitted by the user."""
@@ -109,7 +98,15 @@ def _control_lights_of(user_input: dict[str, Any]) -> list[str]:
 def _control_light_entries(user_input: dict[str, Any]) -> list[dict[str, Any]]:
     """Serialize the submitted light selection, applying the shared hide flag."""
     hide = bool(user_input.get(CONF_HIDE_CONTROL_LIGHT, True))
-    return [{"entity_id": entity_id, "hide": hide} for entity_id in _control_lights_of(user_input)]
+    main_entity = bool(user_input.get(CONF_MAIN_ENTITY, True))
+    return [
+        {
+            "entity_id": entity_id,
+            "hide": hide,
+            "main_entity": main_entity,
+        }
+        for entity_id in _control_lights_of(user_input)
+    ]
 
 
 def _normalized_suffix(value: Any) -> str:
@@ -149,10 +146,7 @@ class SwitchControlledLightConfigFlow(ConfigFlow, domain=DOMAIN):
         The flows behind these types never store anything in a subentry. They
         only update the options of the config entry and end the flow.
         """
-        return {
-            SUBENTRY_TYPE_ADD_LIGHT: AddLightFlow,
-            SUBENTRY_TYPE_REMOVE_LIGHT: RemoveLightFlow,
-        }
+        return {SUBENTRY_TYPE_EDIT_LIGHTS: EditControlledLightsFlow}
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Ask for the switch group."""
@@ -227,11 +221,16 @@ class SwitchControlledLightOptionsFlow(OptionsFlow):
         )
 
 
-class _ControlledLightFlow(ConfigSubentryFlow):
-    """Base class of the flows behind the add/remove light menu items.
+class EditControlledLightsFlow(ConfigSubentryFlow):
+    """Add and remove the controlled lights of a config entry.
 
-    The flows do not create a subentry. They update the options of the config
-    entry and end with an abort, so the config entry keeps storing its
+    The form shows the controlled lights of the switch group in an entity
+    picker: the lights that are controlled already are selected, so removing
+    one from the selection removes it from the switch group and adding one
+    adds it.
+
+    The flow does not create a subentry. It updates the options of the config
+    entry and ends with an abort, so the config entry keeps storing its
     controlled lights in its options.
     """
 
@@ -243,114 +242,71 @@ class _ControlledLightFlow(ConfigSubentryFlow):
         """Return the controlled lights of the config entry."""
         return controlled_lights_of(self._entry())
 
-    def _light_label(self, entity_id: str) -> str:
-        """Return a human readable label for a controlled light."""
-        state = self.hass.states.get(entity_id)
-        if state is not None and (friendly_name := state.attributes.get(ATTR_FRIENDLY_NAME)):
-            return str(friendly_name)
-        return entity_id
-
-
-class AddLightFlow(_ControlledLightFlow):
-    """Add controlled lights to a config entry."""
-
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
-        """Ask which lights to add."""
+        """Show the controlled lights and let them be added or removed."""
+        current = self._current_lights()
+
         if user_input is not None:
-            add_ids = _selected_entities(user_input.get(CONF_ADD_LIGHTS))
-            current = self._current_lights()
-            existing = {light.entity_id for light in current}
+            selected = _selected_entities(user_input.get(CONF_CONTROL_LIGHTS))
+            # The picker never offers a light twice, but a duplicate must not
+            # end up in the options twice either.
+            selected = list(dict.fromkeys(selected))
+            existing = {light.entity_id: light for light in current}
 
-            duplicates = [entity_id for entity_id in add_ids if entity_id in existing]
-            if duplicates:
-                return self.async_show_form(
-                    step_id="user",
-                    data_schema=ADD_LIGHT_SCHEMA,
-                    errors={"base": "already_configured"},
-                )
-
-            if not add_ids:
-                return self.async_show_form(
-                    step_id="user",
-                    data_schema=ADD_LIGHT_SCHEMA,
-                    errors={"base": "no_control_light"},
-                )
+            removed: list[ControlledLight] = []
+            for entity_id in list(existing):
+                if entity_id in selected:
+                    continue
+                removed.append(existing.pop(entity_id))
+                async_unhide_control_lights(self.hass, entity_id)
 
             hide = bool(user_input.get(CONF_HIDE_CONTROL_LIGHT, True))
-            lights = [*current]
-            lights.extend(ControlledLight(entity_id, hide) for entity_id in add_ids)
+            main_entity = bool(user_input.get(CONF_MAIN_ENTITY, True))
+
+            lights: list[ControlledLight] = []
+            for entity_id in selected:
+                light = existing.get(entity_id)
+                if light is None:
+                    # A light that was added gets the submitted settings.
+                    light = ControlledLight(entity_id, hide, main_entity)
+                lights.append(light)
+
+            if not removed and len(lights) == len(current):
+                # Nothing was changed, so there is nothing to update either.
+                return self.async_abort(reason="lights_changed")
 
             options = dict(self._entry().options)
             options[CONF_CONTROL_LIGHTS] = controlled_lights_to_options(lights)
             self.hass.config_entries.async_update_entry(self._entry(), options=options)
 
-            # The options update triggers the update listener of the entry,
-            # which reloads it and creates the virtual lights of the added
-            # lights.
-            return self.async_abort(reason="lights_added")
-
-        return self.async_show_form(step_id="user", data_schema=ADD_LIGHT_SCHEMA)
-
-
-class RemoveLightFlow(_ControlledLightFlow):
-    """Remove controlled lights from a config entry."""
-
-    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
-        """Ask which lights to remove."""
-        current = self._current_lights()
-
-        if user_input is not None:
-            remove_ids = _selected_entities(user_input.get(CONF_REMOVE_LIGHTS))
-            existing = {light.entity_id: light for light in current}
-
-            removed: list[ControlledLight] = []
-            for entity_id in remove_ids:
-                light = existing.pop(entity_id, None)
-                if light is None:
-                    continue
-                removed.append(light)
-                async_unhide_control_lights(self.hass, entity_id)
-
-            if not removed:
-                # Nothing was selected, so there is nothing to update either.
-                return self.async_abort(reason="lights_removed")
-
-            options = dict(self._entry().options)
-            options[CONF_CONTROL_LIGHTS] = controlled_lights_to_options(existing.values())
-            self.hass.config_entries.async_update_entry(self._entry(), options=options)
-
             # The virtual entities of the removed lights have to go away. The
             # options update that ends the flow reloads the integration, which
-            # creates the entities of the remaining lights.
+            # creates the entities of the added lights.
             async_remove_virtual_entities(self.hass, self._entry(), removed)
-            return self.async_abort(reason="lights_removed")
-
-        if not current:
-            return self.async_abort(reason="no_lights")
+            return self.async_abort(reason="lights_changed")
 
         return self.async_show_form(
             step_id="user",
-            data_schema=self._remove_lights_schema(current),
+            data_schema=self._edit_lights_schema(current),
         )
 
-    def _remove_lights_schema(self, current: list[ControlledLight]) -> probatio.Schema:
-        """Build the remove-lights form for the current controlled lights."""
-        return probatio.Schema(
+    def _edit_lights_schema(self, current: list[ControlledLight]) -> probatio.Schema:
+        """Build the edit-lights form for the current controlled lights."""
+        schema = probatio.Schema(
             {
-                probatio.Optional(CONF_REMOVE_LIGHTS): selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=[
-                            selector.SelectOptionDict(
-                                value=light.entity_id,
-                                label=self._light_label(light.entity_id),
-                            )
-                            for light in current
-                        ],
-                        multiple=True,
-                        mode=selector.SelectSelectorMode.LIST,
-                    )
-                )
+                probatio.Required(CONF_CONTROL_LIGHTS): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain=light_domain.DOMAIN, multiple=True)
+                ),
+                probatio.Optional(
+                    CONF_HIDE_CONTROL_LIGHT, default=True
+                ): selector.BooleanSelector(),
+                probatio.Optional(CONF_MAIN_ENTITY, default=True): selector.BooleanSelector(),
             }
+        )
+        # The lights that are controlled already are selected, so removing one
+        # from the selection removes it and adding one adds it.
+        return self.add_suggested_values_to_schema(
+            schema, {CONF_CONTROL_LIGHTS: [light.entity_id for light in current]}
         )
 
 

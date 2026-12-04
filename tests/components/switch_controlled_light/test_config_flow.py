@@ -14,31 +14,25 @@ from homeassistant.helpers.entity_registry import RegistryEntryHider
 
 try:
     from homeassistant.components.switch_controlled_light.const import (
-        CONF_ADD_LIGHTS,
         CONF_CLOSE_TIMER,
         CONF_CONTROL_LIGHTS,
         CONF_HIDE_CONTROL_LIGHT,
         CONF_NAME_SUFFIX,
-        CONF_REMOVE_LIGHTS,
         CONF_SWITCHES,
         DEFAULT_NAME_SUFFIX,
         DOMAIN,
-        SUBENTRY_TYPE_ADD_LIGHT,
-        SUBENTRY_TYPE_REMOVE_LIGHT,
+        SUBENTRY_TYPE_EDIT_LIGHTS,
     )
 except ImportError:
     from custom_components.switch_controlled_light.const import (
-        CONF_ADD_LIGHTS,
         CONF_CLOSE_TIMER,
         CONF_CONTROL_LIGHTS,
         CONF_HIDE_CONTROL_LIGHT,
         CONF_NAME_SUFFIX,
-        CONF_REMOVE_LIGHTS,
         CONF_SWITCHES,
         DEFAULT_NAME_SUFFIX,
         DOMAIN,
-        SUBENTRY_TYPE_ADD_LIGHT,
-        SUBENTRY_TYPE_REMOVE_LIGHT,
+        SUBENTRY_TYPE_EDIT_LIGHTS,
     )
 
 pytestmark = pytest.mark.usefixtures("mock_dependencies")
@@ -109,10 +103,10 @@ async def _create_entry(hass: HomeAssistant) -> config_entries.ConfigEntry:
     return hass.config_entries.async_get_entry(result["result"].entry_id)
 
 
-async def _run_add_light(hass: HomeAssistant, entry: config_entries.ConfigEntry) -> dict:
-    """Open the "add light" menu item of the config entry."""
+async def _run_edit_lights(hass: HomeAssistant, entry: config_entries.ConfigEntry) -> dict:
+    """Open the "edit controlled lights" menu item of the config entry."""
     result = await hass.config_entries.subentries.async_init(
-        (entry.entry_id, SUBENTRY_TYPE_ADD_LIGHT),
+        (entry.entry_id, SUBENTRY_TYPE_EDIT_LIGHTS),
         context={"source": config_entries.SOURCE_USER},
     )
     assert result["type"] is FlowResultType.FORM
@@ -120,15 +114,9 @@ async def _run_add_light(hass: HomeAssistant, entry: config_entries.ConfigEntry)
     return result
 
 
-async def _run_remove_light(hass: HomeAssistant, entry: config_entries.ConfigEntry) -> dict:
-    """Open the "remove light" menu item of the config entry."""
-    result = await hass.config_entries.subentries.async_init(
-        (entry.entry_id, SUBENTRY_TYPE_REMOVE_LIGHT),
-        context={"source": config_entries.SOURCE_USER},
-    )
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "user"
-    return result
+def _lights_input(entity_ids: list[str], **extra: object) -> dict:
+    """Build the input of the controlled lights field."""
+    return {CONF_CONTROL_LIGHTS: entity_ids, **extra}
 
 
 async def test_show_user_form(hass: HomeAssistant) -> None:
@@ -172,7 +160,13 @@ async def test_create_entry(hass: HomeAssistant) -> None:
         CONF_SWITCHES: ["switch.kitchen"],
         CONF_CLOSE_TIMER: "timer.kitchen_auto_off",
         CONF_NAME_SUFFIX: DEFAULT_NAME_SUFFIX,
-        CONF_CONTROL_LIGHTS: [{"entity_id": "light.kitchen_ceiling", "hide": True}],
+        CONF_CONTROL_LIGHTS: [
+            {
+                "entity_id": "light.kitchen_ceiling",
+                "hide": True,
+                "main_entity": True,
+            }
+        ],
     }
     await hass.async_block_till_done()
 
@@ -239,13 +233,13 @@ async def test_add_second_controlled_light(hass: HomeAssistant) -> None:
     first_unique_id = first_entity.unique_id
     assert first_entity.config_subentry_id is None
 
-    result = await _run_add_light(hass, entry)
+    result = await _run_edit_lights(hass, entry)
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"],
-        user_input={CONF_ADD_LIGHTS: ["light.kitchen_lamp"]},
+        user_input=_lights_input(["light.kitchen_ceiling", "light.kitchen_lamp"]),
     )
     assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "lights_added"
+    assert result["reason"] == "lights_changed"
     await hass.async_block_till_done()
 
     assert len(entry.options[CONF_CONTROL_LIGHTS]) == 2
@@ -283,21 +277,21 @@ async def test_add_multiple_controlled_lights(hass: HomeAssistant) -> None:
     assert spot is not None
     hass.states.async_set(spot, "off", {"friendly_name": "Kitchen Spot"})
 
-    result = await _run_add_light(hass, entry)
+    result = await _run_edit_lights(hass, entry)
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"],
-        user_input={
-            CONF_ADD_LIGHTS: ["light.kitchen_lamp", "light.kitchen_spot"],
-            CONF_HIDE_CONTROL_LIGHT: False,
-        },
+        user_input=_lights_input(
+            ["light.kitchen_ceiling", "light.kitchen_lamp", "light.kitchen_spot"],
+            **{CONF_HIDE_CONTROL_LIGHT: False},
+        ),
     )
     assert result["type"] is FlowResultType.ABORT
     await hass.async_block_till_done()
 
     assert entry.options[CONF_CONTROL_LIGHTS] == [
-        {"entity_id": "light.kitchen_ceiling", "hide": True},
-        {"entity_id": "light.kitchen_lamp", "hide": False},
-        {"entity_id": "light.kitchen_spot", "hide": False},
+        {"entity_id": "light.kitchen_ceiling", "hide": True, "main_entity": True},
+        {"entity_id": "light.kitchen_lamp", "hide": False, "main_entity": True},
+        {"entity_id": "light.kitchen_spot", "hide": False, "main_entity": True},
     ]
     assert hass.states.get("light.kitchen_ceiling_2") is not None
     assert hass.states.get("light.kitchen_lamp_2") is not None
@@ -309,68 +303,53 @@ async def test_add_multiple_controlled_lights(hass: HomeAssistant) -> None:
     assert registry.async_get("light.kitchen_ceiling").hidden_by is RegistryEntryHider.INTEGRATION
 
 
-async def test_duplicate_light_aborted(hass: HomeAssistant) -> None:
-    """The same controlled light cannot be added twice to one entry."""
-    entry = await _create_entry(hass)
-
-    result = await _run_add_light(hass, entry)
-    result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"],
-        user_input={CONF_ADD_LIGHTS: ["light.kitchen_ceiling"]},
-    )
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "user"
-    assert result["errors"] == {"base": "already_configured"}
-    assert len(entry.options[CONF_CONTROL_LIGHTS]) == 1
-
-
-async def test_add_light_requires_a_light(hass: HomeAssistant) -> None:
-    """The add menu item rejects an empty light selection."""
-    entry = await _create_entry(hass)
-
-    result = await _run_add_light(hass, entry)
-    result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"],
-        user_input={CONF_ADD_LIGHTS: []},
-    )
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "user"
-    assert result["errors"] == {"base": "no_control_light"}
-    assert len(entry.options[CONF_CONTROL_LIGHTS]) == 1
-
-
-async def test_add_light_rejects_adding_used_light(
+async def test_unchanged_selection_keeps_the_lights(
     hass: HomeAssistant,
 ) -> None:
-    """A control light already used by the entry cannot be added again."""
+    """Submitting the unchanged selection does not change anything."""
     entry = await _create_entry(hass)
 
-    result = await _run_add_light(hass, entry)
+    result = await _run_edit_lights(hass, entry)
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"],
-        user_input={CONF_ADD_LIGHTS: ["light.kitchen_lamp"]},
+        user_input=_lights_input(["light.kitchen_ceiling"]),
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "lights_changed"
+    await hass.async_block_till_done()
+
+    assert len(entry.options[CONF_CONTROL_LIGHTS]) == 1
+    assert hass.states.get("light.kitchen_ceiling_2") is not None
+
+
+async def test_a_light_cannot_be_selected_twice(
+    hass: HomeAssistant,
+) -> None:
+    """The same light cannot be selected twice in the list."""
+    entry = await _create_entry(hass)
+
+    result = await _run_edit_lights(hass, entry)
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        user_input=_lights_input(["light.kitchen_lamp", "light.kitchen_lamp"]),
     )
     assert result["type"] is FlowResultType.ABORT
     await hass.async_block_till_done()
 
-    result = await _run_add_light(hass, entry)
-    result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"],
-        user_input={CONF_ADD_LIGHTS: ["light.kitchen_lamp"]},
-    )
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "user"
-    assert result["errors"] == {"base": "already_configured"}
+    # The duplicate is stored only once.
+    assert entry.options[CONF_CONTROL_LIGHTS] == [
+        {"entity_id": "light.kitchen_lamp", "hide": True, "main_entity": True}
+    ]
 
 
 async def test_remove_light_flow(hass: HomeAssistant) -> None:
     """The remove menu item removes only the selected controlled light."""
     entry = await _create_entry(hass)
 
-    result = await _run_add_light(hass, entry)
+    result = await _run_edit_lights(hass, entry)
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"],
-        user_input={CONF_ADD_LIGHTS: ["light.kitchen_lamp"]},
+        user_input=_lights_input(["light.kitchen_ceiling", "light.kitchen_lamp"]),
     )
     assert result["type"] is FlowResultType.ABORT
     await hass.async_block_till_done()
@@ -389,13 +368,13 @@ async def test_remove_light_flow(hass: HomeAssistant) -> None:
     assert registry.async_get("light.kitchen_ceiling").hidden_by is RegistryEntryHider.INTEGRATION
     assert registry.async_get("light.kitchen_lamp").hidden_by is RegistryEntryHider.INTEGRATION
 
-    result = await _run_remove_light(hass, entry)
+    result = await _run_edit_lights(hass, entry)
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"],
-        user_input={CONF_REMOVE_LIGHTS: ["light.kitchen_lamp"]},
+        user_input=_lights_input(["light.kitchen_ceiling"]),
     )
     assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "lights_removed"
+    assert result["reason"] == "lights_changed"
     await hass.async_block_till_done()
 
     assert hass.states.get("light.kitchen_lamp_2") is None
@@ -414,13 +393,41 @@ async def test_remove_light_flow(hass: HomeAssistant) -> None:
     assert entry.subentries == {}
 
 
+async def test_edit_lights_can_add_and_remove_at_once(
+    hass: HomeAssistant,
+) -> None:
+    """Removing and adding a light in one form replaces it."""
+    entry = await _create_entry(hass)
+    registry = er.async_get(hass)
+
+    result = await _run_edit_lights(hass, entry)
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        user_input={
+            **_lights_input([]),
+            **_lights_input(["light.kitchen_lamp"]),
+        },
+    )
+    assert result["type"] is FlowResultType.ABORT
+    await hass.async_block_till_done()
+
+    assert entry.options[CONF_CONTROL_LIGHTS] == [
+        {"entity_id": "light.kitchen_lamp", "hide": True, "main_entity": True}
+    ]
+    assert hass.states.get("light.kitchen_ceiling_2") is None
+    assert hass.states.get("light.kitchen_lamp_2") is not None
+    # The removed controlled light is visible again, the new one is hidden.
+    assert registry.async_get("light.kitchen_ceiling").hidden_by is None
+    assert registry.async_get("light.kitchen_lamp").hidden_by is RegistryEntryHider.INTEGRATION
+
+
 async def test_remove_light_without_lights_aborts(hass: HomeAssistant) -> None:
     """The remove menu item aborts when there is nothing to remove."""
     entry = await _create_entry(hass)
     registry = er.async_get(hass)
 
     result = await hass.config_entries.subentries.async_init(
-        (entry.entry_id, SUBENTRY_TYPE_REMOVE_LIGHT),
+        (entry.entry_id, SUBENTRY_TYPE_EDIT_LIGHTS),
         context={"source": config_entries.SOURCE_USER},
     )
     assert result["type"] is FlowResultType.FORM
@@ -429,10 +436,10 @@ async def test_remove_light_without_lights_aborts(hass: HomeAssistant) -> None:
     # Removing the only controlled light leaves the entry without any.
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"],
-        user_input={CONF_REMOVE_LIGHTS: ["light.kitchen_ceiling"]},
+        user_input=_lights_input([]),
     )
     assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "lights_removed"
+    assert result["reason"] == "lights_changed"
     await hass.async_block_till_done()
 
     assert entry.options[CONF_CONTROL_LIGHTS] == []
@@ -441,34 +448,30 @@ async def test_remove_light_without_lights_aborts(hass: HomeAssistant) -> None:
 
     # With no controlled lights left there is nothing to remove.
     result = await hass.config_entries.subentries.async_init(
-        (entry.entry_id, SUBENTRY_TYPE_REMOVE_LIGHT),
+        (entry.entry_id, SUBENTRY_TYPE_EDIT_LIGHTS),
         context={"source": config_entries.SOURCE_USER},
     )
-    assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "no_lights"
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "user"
 
 
-async def test_remove_light_without_selection_keeps_the_lights(
+async def test_an_empty_selection_removes_every_light(
     hass: HomeAssistant,
 ) -> None:
-    """Submitting the remove form without a selection removes nothing."""
+    """Deselecting every light removes them all."""
     entry = await _create_entry(hass)
 
-    result = await _run_remove_light(hass, entry)
+    result = await _run_edit_lights(hass, entry)
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"],
-        user_input={CONF_REMOVE_LIGHTS: []},
+        user_input=_lights_input([]),
     )
     assert result["type"] is FlowResultType.ABORT
     await hass.async_block_till_done()
 
-    assert entry.options[CONF_CONTROL_LIGHTS] == [
-        {"entity_id": "light.kitchen_ceiling", "hide": True}
-    ]
-    assert hass.states.get("light.kitchen_ceiling_2") is not None
-    assert er.async_get(hass).async_get("light.kitchen_ceiling").hidden_by is (
-        RegistryEntryHider.INTEGRATION
-    )
+    assert entry.options[CONF_CONTROL_LIGHTS] == []
+    assert hass.states.get("light.kitchen_ceiling_2") is None
+    assert er.async_get(hass).async_get("light.kitchen_ceiling").hidden_by is None
 
 
 async def test_supported_subentry_types_are_menu_items(
@@ -478,8 +481,7 @@ async def test_supported_subentry_types_are_menu_items(
     entry = await _create_entry(hass)
 
     assert entry.supported_subentry_types == {
-        SUBENTRY_TYPE_ADD_LIGHT: {"supports_reconfigure": False},
-        SUBENTRY_TYPE_REMOVE_LIGHT: {"supports_reconfigure": False},
+        SUBENTRY_TYPE_EDIT_LIGHTS: {"supports_reconfigure": False},
     }
 
 

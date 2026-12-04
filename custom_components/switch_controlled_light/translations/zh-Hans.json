@@ -17,7 +17,8 @@
                 "description": "选择由「{name}」开关组控制的灯。每个选中的灯都会生成自己的虚拟灯。",
                 "data": {
                     "control_lights": "受控灯",
-                    "hide_control_light": "在界面中隐藏受控灯"
+                    "hide_control_light": "在界面中隐藏受控灯",
+                    "main_entity": "将虚拟灯设为主实体"
                 }
             }
         },
@@ -42,44 +43,23 @@
         }
     },
     "config_subentries": {
-        "add_light": {
+        "edit_lights": {
             "initiate_flow": {
-                "user": "添加灯"
+                "user": "修改受控灯"
             },
             "step": {
                 "user": {
-                    "title": "添加灯",
-                    "description": "选择要添加到这个开关组的灯。每个选中的灯都会生成自己的虚拟灯。",
+                    "title": "修改受控灯",
+                    "description": "管理这个开关组控制的灯。当前受控的灯已经预选,取消选择即移除,添加新的灯即加入。保存后生效。",
                     "data": {
-                        "add_lights": "要添加的灯",
-                        "hide_control_light": "在界面中隐藏添加的受控灯"
+                        "control_lights": "受控灯",
+                        "hide_control_light": "在界面中隐藏受控灯",
+                        "main_entity": "将虚拟灯设为主实体"
                     }
                 }
             },
             "abort": {
-                "lights_added": "已添加受控灯。",
-                "no_control_light": "请至少选择一个受控灯。"
-            },
-            "error": {
-                "already_configured": "此灯已由此开关组控制。"
-            }
-        },
-        "remove_light": {
-            "initiate_flow": {
-                "user": "删除灯"
-            },
-            "step": {
-                "user": {
-                    "title": "删除灯",
-                    "description": "选择要从这个开关组移除的灯。移除受控灯会删除它的虚拟灯,并让受控灯重新可见。",
-                    "data": {
-                        "remove_lights": "要移除的受控灯"
-                    }
-                }
-            },
-            "abort": {
-                "lights_removed": "已移除受控灯。",
-                "no_lights": "此开关组当前没有受控灯。"
+                "lights_changed": "受控灯已更新。"
             }
         }
     }

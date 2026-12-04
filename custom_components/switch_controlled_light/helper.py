@@ -30,6 +30,7 @@ class ControlledLight:
 
     entity_id: str
     hide: bool = True
+    main_entity: bool = True
 
 
 def controlled_lights_of(
@@ -53,7 +54,14 @@ def controlled_lights_of(
 
 def controlled_lights_to_options(lights: Iterable[ControlledLight]) -> list[dict[str, Any]]:
     """Serialize controlled lights for ``ConfigEntry.options``."""
-    return [{"entity_id": light.entity_id, "hide": light.hide} for light in lights]
+    return [
+        {
+            "entity_id": light.entity_id,
+            "hide": light.hide,
+            "main_entity": light.main_entity,
+        }
+        for light in lights
+    ]
 
 
 def _parse_controlled_lights(raw: Any) -> list[ControlledLight]:
@@ -76,6 +84,7 @@ def _parse_controlled_lights(raw: Any) -> list[ControlledLight]:
             light = ControlledLight(
                 entity_id,
                 bool(item.get("hide", True)),
+                bool(item.get("main_entity", True)),
             )
         else:
             continue

@@ -65,6 +65,9 @@ In the second step you choose the controlled lights:
 - **Hide the controlled lights in the UI** — hides the selected controlled
   lights so only the virtual lights are visible. This one checkbox applies to
   all lights selected in the step. Enabled by default.
+- **Make the virtual light the main entity of the device** — a main entity of a
+  device is shown with the name of the device instead of a name of its own. It
+  only applies to a controlled light that has a device. Enabled by default.
 
 The switch group is configured once and can drive any number of lights. All
 lights of a switch group share the group's switches and timer, and each one is
@@ -76,15 +79,20 @@ attaches to the device of the controlled light, so it appears next to it in the
 device page. When the controlled light has no device (a YAML or template
 light), the virtual light stays without a device.
 
-To add or remove controlled lights without deleting the switch group, use the
+By default the virtual light is the *main entity* of that device, so it is
+shown with the name of the device (`Hue Bulb`) instead of a name of its own.
+Turn off *Make the virtual light the main entity of the device* to get the
+name with the suffix back.
+
+To change the controlled lights without deleting the switch group, use the
 integration's menu:
 
-- **添加灯 / Add light** — pick one or more lights to add to the switch group.
-  Each of them becomes its own virtual light. A checkbox decides whether the
-  added lights are hidden in the UI.
-- **删除灯 / Remove light** — pick the controlled lights to remove from the
-  switch group. Removing a controlled light deletes its virtual light and makes
-  the controlled light visible again.
+- **修改受控灯 / Edit controlled lights** — one form with an entity picker that
+  holds the lights the switch group controls. The lights that are controlled
+  already are selected, so removing one from the selection removes it from the
+  switch group and adding one adds it. Removing a controlled light deletes its
+  virtual light and makes the controlled light visible again. The changes are
+  applied when you save the form.
 
 Removing the whole integration entry deletes the switch group and all of its
 lights, and also makes all controlled lights visible again.

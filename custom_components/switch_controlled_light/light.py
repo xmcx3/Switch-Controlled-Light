@@ -49,6 +49,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event
 
 from . import SharedConfig
+from .const import DOMAIN, OPTION_WRITTEN_NAME
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -96,6 +97,7 @@ async def async_setup_entry(
                 shared,
                 light.entity_id,
                 entry.entry_id,
+                light.main_entity,
             )
             for light in shared.control_lights
         ],
@@ -119,6 +121,7 @@ class SwitchControlledLight(LightEntity):
         shared: SharedConfig,
         control_light_entity_id: str,
         entry_id: str,
+        main_entity: bool = True,
     ) -> None:
         """Initialize the Switch Controlled Light."""
         self._hass = hass
@@ -126,6 +129,7 @@ class SwitchControlledLight(LightEntity):
         self._control_light_entity_id = control_light_entity_id
         self._timer_id = shared.timer_entity_id
         self._name_suffix = shared.name_suffix
+        self._main_entity = main_entity
 
         # Until the controlled light has reported state we cannot derive
         # accurate capabilities; fall back to on/off as the safe default.
@@ -143,6 +147,11 @@ class SwitchControlledLight(LightEntity):
         # stores it as the original name and prefixes the device name to it.
         # When the controlled light has no friendly name yet, the entity id is
         # used and the name is derived later on.
+        #
+        # A virtual light that is the main entity of its device has no name of
+        # its own: Home Assistant shows it with the name of the device. The
+        # name is only written to the registry, the entity itself keeps it so
+        # it can fall back to it when the flag is turned off later.
         name = self._build_name()
         self._attr_name = name if name is not None else control_light_entity_id
         self._name_from_controlled_light = name is not None
@@ -185,23 +194,61 @@ class SwitchControlledLight(LightEntity):
         self._apply_registry_name()
 
     def _apply_registry_name(self) -> None:
-        """Set the registry name so the device name is not prefixed.
+        """Set the registry name of the virtual light.
 
         The entity shares the device of the controlled light. Without an own
         registry name, Home Assistant composes the display name from the device
         name and the entity name. The registry name replaces that composition,
         so the virtual light is shown with its own name only.
+
+        A virtual light that is the main entity of the device has no name of
+        its own, so its registry name is empty and Home Assistant shows the
+        device name instead.
+
+        A name the user set in the registry is kept. The name this integration
+        wrote is remembered in the entity options, so a registry name that
+        differs from it was set by the user. A registry name that equals the
+        name this integration derives is treated as its own as well: that is
+        the name it wrote before the option was introduced.
         """
-        if self.registry_entry is None or self.registry_entry.name is not None:
+        if self.registry_entry is None:
+            return
+
+        current_name = self.registry_entry.name
+        if current_name is not None and not self._is_own_name(current_name):
             # The user renamed the entity; keep their choice.
             return
+
+        if self._main_entity and self.registry_entry.device_id is not None:
+            self._write_registry_name("")
+            return
+
         if not self._name_from_controlled_light:
             return
 
-        er.async_get(self._hass).async_update_entity(
-            self.entity_id,
-            name=self._attr_name,
-        )
+        self._write_registry_name(self._attr_name)
+
+    def _is_own_name(self, name: str) -> bool:
+        """Return whether the registry name was written by this integration."""
+        written_name = self.registry_entry.options.get(DOMAIN, {}).get(OPTION_WRITTEN_NAME)
+        if written_name is not None:
+            return name == written_name
+        # The option was introduced later, so an entity created before it has
+        # no remembered name. The derived name is the one the integration wrote
+        # back then, so it is taken as its own.
+        return self._name_from_controlled_light and name == self._attr_name
+
+    def _write_registry_name(self, name: str) -> None:
+        """Write a name to the registry and remember it as ours.
+
+        The name is stored in the entity options, so it can be told apart from
+        a name the user set in the registry.
+        """
+        registry = er.async_get(self._hass)
+        options = dict(self.registry_entry.options.get(DOMAIN, {}))
+        options[OPTION_WRITTEN_NAME] = name
+        registry.async_update_entity_options(self.entity_id, DOMAIN, options)
+        registry.async_update_entity(self.entity_id, name=name)
 
     def _attach_to_controlled_device(self) -> None:
         """Attach the entity to the device of the controlled light.

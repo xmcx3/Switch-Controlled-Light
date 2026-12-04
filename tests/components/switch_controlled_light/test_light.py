@@ -35,36 +35,30 @@ try:
         async_migrate_entry as migrate_entry,
     )
     from homeassistant.components.switch_controlled_light.const import (
-        CONF_ADD_LIGHTS,
         CONF_CLOSE_TIMER,
         CONF_CONTROL_LIGHTS,
         CONF_HIDE_CONTROL_LIGHT,
         CONF_NAME_SUFFIX,
-        CONF_REMOVE_LIGHTS,
         CONF_SWITCHES,
         DEFAULT_NAME_SUFFIX,
         DOMAIN,
-        SUBENTRY_TYPE_ADD_LIGHT,
+        SUBENTRY_TYPE_EDIT_LIGHTS,
         SUBENTRY_TYPE_LIGHT,
-        SUBENTRY_TYPE_REMOVE_LIGHT,
     )
 except ImportError:
     from custom_components.switch_controlled_light import (
         async_migrate_entry as migrate_entry,
     )
     from custom_components.switch_controlled_light.const import (
-        CONF_ADD_LIGHTS,
         CONF_CLOSE_TIMER,
         CONF_CONTROL_LIGHTS,
         CONF_HIDE_CONTROL_LIGHT,
         CONF_NAME_SUFFIX,
-        CONF_REMOVE_LIGHTS,
         CONF_SWITCHES,
         DEFAULT_NAME_SUFFIX,
         DOMAIN,
-        SUBENTRY_TYPE_ADD_LIGHT,
+        SUBENTRY_TYPE_EDIT_LIGHTS,
         SUBENTRY_TYPE_LIGHT,
-        SUBENTRY_TYPE_REMOVE_LIGHT,
     )
 
 pytestmark = pytest.mark.usefixtures("hass_states")
@@ -132,9 +126,9 @@ async def hass_states(hass: HomeAssistant) -> None:
     )
 
 
-def _controlled_light(entity_id: str, *, hide: bool = True) -> dict:
+def _controlled_light(entity_id: str, *, hide: bool = True, main_entity: bool = True) -> dict:
     """Build a version 3 controlled light option."""
-    return {"entity_id": entity_id, "hide": hide}
+    return {"entity_id": entity_id, "hide": hide, "main_entity": main_entity}
 
 
 def _v2_subentry(
@@ -281,45 +275,37 @@ def _record_service_calls(hass: HomeAssistant) -> list[dict]:
     return calls
 
 
-async def _add_lights(
+async def _edit_lights(
     hass: HomeAssistant,
     entry: MockConfigEntry,
-    add: list[str],
     *,
+    add: list[str] | None = None,
+    remove: list[str] | None = None,
     hide: bool = True,
 ) -> dict:
-    """Run the "add light" menu item of the config entry."""
+    """Run the "edit controlled lights" menu item of the config entry.
+
+    The form holds the final set of controlled lights, so the current lights
+    are kept unless they are removed explicitly.
+    """
     result = await hass.config_entries.subentries.async_init(
-        (entry.entry_id, SUBENTRY_TYPE_ADD_LIGHT),
+        (entry.entry_id, SUBENTRY_TYPE_EDIT_LIGHTS),
         context={"source": config_entries.SOURCE_USER},
     )
     assert result["type"] == FlowResultType.FORM
     assert result["step_id"] == "user"
 
-    result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"],
-        user_input={CONF_ADD_LIGHTS: add, CONF_HIDE_CONTROL_LIGHT: hide},
-    )
-    await hass.async_block_till_done()
-    return result
-
-
-async def _remove_lights(
-    hass: HomeAssistant,
-    entry: MockConfigEntry,
-    remove: list[str],
-) -> dict:
-    """Run the "remove light" menu item of the config entry."""
-    result = await hass.config_entries.subentries.async_init(
-        (entry.entry_id, SUBENTRY_TYPE_REMOVE_LIGHT),
-        context={"source": config_entries.SOURCE_USER},
-    )
-    assert result["type"] == FlowResultType.FORM
-    assert result["step_id"] == "user"
+    current = [light["entity_id"] for light in entry.options[CONF_CONTROL_LIGHTS]]
+    selected = [*current, *add] if add is not None else current
+    if remove is not None:
+        selected = [entity_id for entity_id in selected if entity_id not in remove]
 
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"],
-        user_input={CONF_REMOVE_LIGHTS: remove},
+        user_input={
+            CONF_CONTROL_LIGHTS: selected,
+            CONF_HIDE_CONTROL_LIGHT: hide,
+        },
     )
     await hass.async_block_till_done()
     return result
@@ -616,10 +602,10 @@ async def test_already_hidden_control_light_not_overridden(
 async def test_display_name_is_friendly_name_plus_suffix(
     hass: HomeAssistant,
 ) -> None:
-    """The display name is the controlled light's name plus the suffix.
+    """The virtual light is the main entity of the controlled light's device.
 
-    The virtual light shares the controlled light's (foreign) device, so the
-    device name must not be prefixed to the entity name.
+    The main entity of a device is shown with the name of the device instead
+    of a name of its own.
     """
     controlled, device_id = await _register_controlled_light_with_device(
         hass, entity_name="Bedroom Ceiling"
@@ -634,6 +620,34 @@ async def test_display_name_is_friendly_name_plus_suffix(
 
     state = hass.states.get(virtual_id)
     assert state is not None
+    assert state.name == "Hue Bulb"
+
+    virtual = registry.async_get(virtual_id)
+    assert virtual is not None
+    assert virtual.device_id == device_id
+    # An empty registry name marks the entity as the main entity of its device.
+    assert virtual.name == ""
+
+
+async def test_main_entity_can_be_turned_off(hass: HomeAssistant) -> None:
+    """Without the main entity flag the virtual light keeps its own name.
+
+    The virtual light shares the controlled light's (foreign) device, so the
+    device name must not be prefixed to the entity name.
+    """
+    controlled, device_id = await _register_controlled_light_with_device(
+        hass, entity_name="Bedroom Ceiling"
+    )
+    entry = await _setup_entry(
+        hass,
+        control_lights=[_controlled_light(controlled, main_entity=False)],
+    )
+    registry = er.async_get(hass)
+    virtual_id = _virtual_entity_id(registry, entry, controlled)
+    assert virtual_id is not None
+
+    state = hass.states.get(virtual_id)
+    assert state is not None
     assert state.name == f"Bedroom Ceiling{DEFAULT_NAME_SUFFIX}"
     assert not state.name.startswith("Hue Bulb")
 
@@ -641,6 +655,134 @@ async def test_display_name_is_friendly_name_plus_suffix(
     assert virtual is not None
     assert virtual.device_id == device_id
     assert virtual.name == f"Bedroom Ceiling{DEFAULT_NAME_SUFFIX}"
+
+
+async def test_main_entity_flag_can_be_toggled(hass: HomeAssistant) -> None:
+    """Turning the flag off and on again follows with the name."""
+    controlled, _ = await _register_controlled_light_with_device(
+        hass, entity_name="Bedroom Ceiling"
+    )
+    entry = await _setup_entry(
+        hass,
+        control_lights=[_controlled_light(controlled)],
+    )
+    registry = er.async_get(hass)
+    virtual_id = _virtual_entity_id(registry, entry, controlled)
+    assert virtual_id is not None
+
+    state = hass.states.get(virtual_id)
+    assert state is not None
+    assert state.name == "Hue Bulb"
+
+    # Turning the flag off gives the entity its own name back.
+    options = dict(entry.options)
+    options[CONF_CONTROL_LIGHTS] = [_controlled_light(controlled, main_entity=False)]
+    hass.config_entries.async_update_entry(entry, options=options)
+    await hass.async_block_till_done()
+
+    virtual = registry.async_get(virtual_id)
+    assert virtual is not None
+    assert virtual.name == f"Bedroom Ceiling{DEFAULT_NAME_SUFFIX}"
+    state = hass.states.get(virtual_id)
+    assert state is not None
+    assert state.name == f"Bedroom Ceiling{DEFAULT_NAME_SUFFIX}"
+
+    # Turning it back on makes the entity the main entity of the device again.
+    options = dict(entry.options)
+    options[CONF_CONTROL_LIGHTS] = [_controlled_light(controlled, main_entity=True)]
+    hass.config_entries.async_update_entry(entry, options=options)
+    await hass.async_block_till_done()
+
+    virtual = registry.async_get(virtual_id)
+    assert virtual is not None
+    assert virtual.name == ""
+    state = hass.states.get(virtual_id)
+    assert state is not None
+    assert state.name == "Hue Bulb"
+
+
+async def test_main_entity_keeps_a_name_set_by_the_user(
+    hass: HomeAssistant,
+) -> None:
+    """A name the user set in the registry is not overwritten."""
+    controlled, _ = await _register_controlled_light_with_device(
+        hass, entity_name="Bedroom Ceiling"
+    )
+    entry = await _setup_entry(
+        hass,
+        control_lights=[_controlled_light(controlled)],
+    )
+    registry = er.async_get(hass)
+    virtual_id = _virtual_entity_id(registry, entry, controlled)
+    assert virtual_id is not None
+
+    registry.async_update_entity(virtual_id, name="My own name")
+    await hass.async_block_till_done()
+
+    # The name survives a reload of the entry.
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    virtual = registry.async_get(virtual_id)
+    assert virtual is not None
+    assert virtual.name == "My own name"
+
+
+async def test_main_entity_applies_to_an_existing_entity(
+    hass: HomeAssistant,
+) -> None:
+    """An entity created before the main entity flag became the main entity.
+
+    The name of such an entity was written by the integration itself, so it is
+    replaced when the entity becomes the main entity of its device.
+    """
+    controlled, _ = await _register_controlled_light_with_device(
+        hass, entity_name="Bedroom Ceiling"
+    )
+    entry = await _setup_entry(
+        hass,
+        control_lights=[_controlled_light(controlled)],
+    )
+    registry = er.async_get(hass)
+    virtual_id = _virtual_entity_id(registry, entry, controlled)
+    assert virtual_id is not None
+
+    # Simulate an entity of the previous version: a name written by the
+    # integration, but no remembered name in the entity options.
+    registry.async_update_entity(virtual_id, name=f"Bedroom Ceiling{DEFAULT_NAME_SUFFIX}")
+    registry.async_update_entity_options(virtual_id, DOMAIN, {})
+    await hass.async_block_till_done()
+
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    virtual = registry.async_get(virtual_id)
+    assert virtual is not None
+    assert virtual.name == ""
+    state = hass.states.get(virtual_id)
+    assert state is not None
+    assert state.name == "Hue Bulb"
+
+
+async def test_main_entity_needs_a_device(hass: HomeAssistant) -> None:
+    """A controlled light without a device keeps the own name of the entity."""
+    entry = await _setup_entry(
+        hass,
+        control_lights=[_controlled_light("light.kitchen_ceiling")],
+    )
+    registry = er.async_get(hass)
+    virtual_id = _virtual_entity_id(registry, entry, "light.kitchen_ceiling")
+    assert virtual_id is not None
+
+    virtual = registry.async_get(virtual_id)
+    assert virtual is not None
+    # Without a device there is no main entity, so the entity keeps its name.
+    assert virtual.device_id is None
+    assert virtual.name == f"Kitchen Ceiling{DEFAULT_NAME_SUFFIX}"
+
+    state = hass.states.get(virtual_id)
+    assert state is not None
+    assert state.name == f"Kitchen Ceiling{DEFAULT_NAME_SUFFIX}"
 
 
 async def test_custom_name_suffix_is_used(hass: HomeAssistant) -> None:
@@ -673,7 +815,7 @@ async def test_add_light_menu_item_keeps_sibling_intact(
     kitchen_unique_id = kitchen_entity.unique_id
     assert kitchen_entity.config_subentry_id is None
 
-    result = await _add_lights(hass, entry, ["light.living_room_ceiling"])
+    result = await _edit_lights(hass, entry, add=["light.living_room_ceiling"])
     assert result["type"] == FlowResultType.ABORT
 
     # The existing light keeps its entity and attribution.
@@ -759,7 +901,7 @@ async def test_remove_light_menu_item_removes_single_light(
     )
     assert registry.async_get("light.kitchen_ceiling").hidden_by is RegistryEntryHider.INTEGRATION
 
-    result = await _remove_lights(hass, entry, ["light.living_room_ceiling"])
+    result = await _edit_lights(hass, entry, remove=["light.living_room_ceiling"])
     assert result["type"] == FlowResultType.ABORT
 
     assert hass.states.get("light.living_room_ceiling_2") is None
@@ -769,12 +911,8 @@ async def test_remove_light_menu_item_removes_single_light(
     # The removed controlled light is visible again, the other stays hidden.
     assert registry.async_get("light.living_room_ceiling").hidden_by is None
     assert registry.async_get("light.kitchen_ceiling").hidden_by is RegistryEntryHider.INTEGRATION
-    # The menu items never leak into the stored options.
-    assert CONF_REMOVE_LIGHTS not in entry.options
-    assert CONF_ADD_LIGHTS not in entry.options
     # The menu items must not have created any subentry.
     assert entry.subentries == {}
-    assert CONF_ADD_LIGHTS not in entry.options
 
     assert registry.async_get("light.living_room_ceiling_2") is None
     remaining_entry = registry.async_get("light.kitchen_ceiling_2")

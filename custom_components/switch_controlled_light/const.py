@@ -19,21 +19,25 @@ CONF_SWITCHES = "switches"
 # affects the UI: the controlled light keeps working and can still be called.
 CONF_HIDE_CONTROL_LIGHT = "hide_control_light"
 
+# Whether the virtual light is the main entity of the device of the controlled
+# light. The main entity of a device is shown with the name of the device
+# instead of a name of its own.
+CONF_MAIN_ENTITY = "main_entity"
+
+# Entity option holding the name this integration wrote to the entity registry.
+# It tells an own name apart from a name the user set in the registry.
+OPTION_WRITTEN_NAME = "written_name"
+
 # Suffix appended to the controlled light's friendly name to tell the virtual
 # light apart from it. Configurable per config entry.
 CONF_NAME_SUFFIX = "name_suffix"
 
-# Options flow: controlled lights to add or remove in the manage step.
-CONF_ADD_LIGHTS = "add_lights"
-CONF_REMOVE_LIGHTS = "remove_lights"
-
-# Subentry types used for the "add light" and "remove light" menu items of the
-# config entry. The subentry flow never stores anything in a subentry: it only
-# exists because Home Assistant builds the entry's menu from the supported
-# subentry types, and that is the only way an integration can add its own menu
-# items next to the built-in ones.
-SUBENTRY_TYPE_ADD_LIGHT = "add_light"
-SUBENTRY_TYPE_REMOVE_LIGHT = "remove_light"
+# Subentry type used for the "edit controlled lights" menu item of the config
+# entry. The subentry flow never stores anything in a subentry: it only exists
+# because Home Assistant builds the entry's menu from the supported subentry
+# types, and that is the only way an integration can add its own menu items
+# next to the built-in ones.
+SUBENTRY_TYPE_EDIT_LIGHTS = "edit_lights"
 
 # Default suffix used when none is configured or the configured one is blank.
 # The fullwidth brackets are intentional: the suffix is shown next to the

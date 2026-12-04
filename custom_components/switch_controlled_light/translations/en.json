@@ -17,7 +17,8 @@
                 "description": "Select the lights controlled by the switch group of {name}. Each selected light becomes its own virtual light.",
                 "data": {
                     "control_lights": "Controlled lights",
-                    "hide_control_light": "Hide the controlled lights in the UI"
+                    "hide_control_light": "Hide the controlled lights in the UI",
+                    "main_entity": "Make the virtual light the main entity of the device"
                 }
             }
         },
@@ -42,44 +43,23 @@
         }
     },
     "config_subentries": {
-        "add_light": {
+        "edit_lights": {
             "initiate_flow": {
-                "user": "Add light"
+                "user": "Edit controlled lights"
             },
             "step": {
                 "user": {
-                    "title": "Add light",
-                    "description": "Select the lights to add to this switch group. Each selected light becomes its own virtual light.",
+                    "title": "Edit controlled lights",
+                    "description": "Manage the lights controlled by this switch group. The lights that are controlled already are selected, removing one from the selection removes it and adding one adds it. The changes are applied when you save.",
                     "data": {
-                        "add_lights": "Lights to add",
-                        "hide_control_light": "Hide the added controlled lights in the UI"
+                        "control_lights": "Controlled lights",
+                        "hide_control_light": "Hide the controlled lights in the UI",
+                        "main_entity": "Make the virtual light the main entity of the device"
                     }
                 }
             },
             "abort": {
-                "lights_added": "The controlled lights were added.",
-                "no_control_light": "Select at least one controlled light."
-            },
-            "error": {
-                "already_configured": "This light is already controlled by this switch group."
-            }
-        },
-        "remove_light": {
-            "initiate_flow": {
-                "user": "Remove light"
-            },
-            "step": {
-                "user": {
-                    "title": "Remove light",
-                    "description": "Select the lights to remove from this switch group. Removing a controlled light deletes its virtual light and makes the controlled light visible again.",
-                    "data": {
-                        "remove_lights": "Controlled lights to remove"
-                    }
-                }
-            },
-            "abort": {
-                "lights_removed": "The controlled lights were removed.",
-                "no_lights": "This switch group has no controlled lights."
+                "lights_changed": "The controlled lights were updated."
             }
         }
     }
