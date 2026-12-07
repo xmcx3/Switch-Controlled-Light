@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+from typing import Any
+
 import pytest
 from homeassistant import config_entries
 from homeassistant.components.light import (
@@ -21,6 +24,7 @@ from homeassistant.const import (
     SERVICE_TURN_ON,
     STATE_OFF,
     STATE_ON,
+    STATE_UNAVAILABLE,
 )
 from homeassistant.core import Event, HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
@@ -39,7 +43,9 @@ try:
         CONF_CONTROL_LIGHTS,
         CONF_HIDE_CONTROL_LIGHT,
         CONF_NAME_SUFFIX,
+        CONF_POWER_TIMEOUT,
         CONF_SWITCHES,
+        CONF_WAIT_FOR_POWER,
         DEFAULT_NAME_SUFFIX,
         DOMAIN,
         SUBENTRY_TYPE_EDIT_LIGHTS,
@@ -54,7 +60,9 @@ except ImportError:
         CONF_CONTROL_LIGHTS,
         CONF_HIDE_CONTROL_LIGHT,
         CONF_NAME_SUFFIX,
+        CONF_POWER_TIMEOUT,
         CONF_SWITCHES,
+        CONF_WAIT_FOR_POWER,
         DEFAULT_NAME_SUFFIX,
         DOMAIN,
         SUBENTRY_TYPE_EDIT_LIGHTS,
@@ -363,6 +371,215 @@ async def test_turn_on_turns_on_off_switches(hass: HomeAssistant) -> None:
     ]
     assert len(light_on) == 1
     assert light_on[0]["service_data"][ATTR_BRIGHTNESS] == 100
+
+
+async def test_turn_on_waits_for_switches_to_report_on(hass: HomeAssistant) -> None:
+    """With wait_for_power the light is only turned on after the switches report on."""
+    await _setup_entry(hass, options={CONF_WAIT_FOR_POWER: True})
+    assert await async_setup_component(hass, SWITCH_DOMAIN, {})
+    assert await async_setup_component(hass, TIMER_DOMAIN, {})
+    await hass.async_block_till_done()
+
+    # A switch that powers a light needs a moment to energize it. The test
+    # switch does not flip its state on its own, so it stands in for a switch
+    # that is slow to report "on".
+    async def _slow_switch_turn_on(call: Any) -> None:
+        """Accept the command without changing the switch state."""
+
+    hass.services.async_register(
+        SWITCH_DOMAIN,
+        "turn_on",
+        _slow_switch_turn_on,
+    )
+
+    calls = _record_service_calls(hass)
+
+    task = hass.async_create_task(
+        hass.services.async_call(
+            LIGHT_DOMAIN,
+            SERVICE_TURN_ON,
+            {ATTR_ENTITY_ID: "light.kitchen_ceiling_2"},
+            blocking=True,
+        )
+    )
+
+    # Let the call reach the switch, but do not wait for the whole task: it
+    # only finishes once the switches report "on".
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+    # The switches have not reported "on" yet, so the light must not be on.
+    light_on = [
+        c
+        for c in calls
+        if c["domain"] == LIGHT_DOMAIN
+        and c["service"] == "turn_on"
+        and c["service_data"].get(ATTR_ENTITY_ID) == "light.kitchen_ceiling"
+    ]
+    assert light_on == []
+
+    # switch.kitchen_a is already on, switch.kitchen_b still has to report on.
+    hass.states.async_set("switch.kitchen_b", STATE_ON, {})
+    await task
+    await hass.async_block_till_done()
+
+    light_on = [
+        c
+        for c in calls
+        if c["domain"] == LIGHT_DOMAIN
+        and c["service"] == "turn_on"
+        and c["service_data"].get(ATTR_ENTITY_ID) == "light.kitchen_ceiling"
+    ]
+    assert len(light_on) == 1
+
+
+async def test_turn_on_waits_for_controlled_light_to_become_available(
+    hass: HomeAssistant,
+) -> None:
+    """The light is only turned on once the controlled light is available again."""
+    await _setup_entry(hass, options={CONF_WAIT_FOR_POWER: True})
+    assert await async_setup_component(hass, SWITCH_DOMAIN, {})
+    assert await async_setup_component(hass, TIMER_DOMAIN, {})
+    await hass.async_block_till_done()
+
+    # The controlled light lost power and reports "unavailable". Home
+    # Assistant drops service calls to unavailable entities, so the light
+    # must not be commanded before it is available again.
+    hass.states.async_set("switch.kitchen_b", STATE_ON, {})
+    hass.states.async_set("light.kitchen_ceiling", STATE_UNAVAILABLE, {})
+    await hass.async_block_till_done()
+
+    calls = _record_service_calls(hass)
+
+    task = hass.async_create_task(
+        hass.services.async_call(
+            LIGHT_DOMAIN,
+            SERVICE_TURN_ON,
+            {ATTR_ENTITY_ID: "light.kitchen_ceiling_2"},
+            blocking=True,
+        )
+    )
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+    light_on = [
+        c
+        for c in calls
+        if c["domain"] == LIGHT_DOMAIN
+        and c["service"] == "turn_on"
+        and c["service_data"].get(ATTR_ENTITY_ID) == "light.kitchen_ceiling"
+    ]
+    assert light_on == []
+
+    # The light is available again, so the command can be delivered.
+    hass.states.async_set("light.kitchen_ceiling", STATE_OFF, {})
+    await task
+    await hass.async_block_till_done()
+
+    light_on = [
+        c
+        for c in calls
+        if c["domain"] == LIGHT_DOMAIN
+        and c["service"] == "turn_on"
+        and c["service_data"].get(ATTR_ENTITY_ID) == "light.kitchen_ceiling"
+    ]
+    assert len(light_on) == 1
+
+
+async def test_turn_on_skips_unavailable_controlled_light(hass: HomeAssistant) -> None:
+    """A controlled light that stays unavailable is not commanded at all."""
+    await _setup_entry(
+        hass,
+        options={CONF_WAIT_FOR_POWER: True, CONF_POWER_TIMEOUT: 1},
+    )
+    assert await async_setup_component(hass, SWITCH_DOMAIN, {})
+    assert await async_setup_component(hass, TIMER_DOMAIN, {})
+    await hass.async_block_till_done()
+
+    hass.states.async_set("switch.kitchen_b", STATE_ON, {})
+    hass.states.async_set("light.kitchen_ceiling", STATE_UNAVAILABLE, {})
+    await hass.async_block_till_done()
+
+    calls = _record_service_calls(hass)
+
+    await hass.services.async_call(
+        LIGHT_DOMAIN,
+        SERVICE_TURN_ON,
+        {ATTR_ENTITY_ID: "light.kitchen_ceiling_2"},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+
+    # The command would be dropped by Home Assistant anyway, so it is not sent.
+    light_on = [
+        c
+        for c in calls
+        if c["domain"] == LIGHT_DOMAIN
+        and c["service"] == "turn_on"
+        and c["service_data"].get(ATTR_ENTITY_ID) == "light.kitchen_ceiling"
+    ]
+    assert light_on == []
+
+    # The timer is not restarted for a command that was never delivered.
+    timer_calls = [c for c in calls if c["domain"] == TIMER_DOMAIN]
+    assert timer_calls == []
+
+
+async def test_turn_on_without_wait_for_power_is_immediate(hass: HomeAssistant) -> None:
+    """Without wait_for_power the light is turned on right away."""
+    await _setup_entry(hass, options={CONF_WAIT_FOR_POWER: False})
+    assert await async_setup_component(hass, SWITCH_DOMAIN, {})
+    assert await async_setup_component(hass, TIMER_DOMAIN, {})
+    await hass.async_block_till_done()
+
+    calls = _record_service_calls(hass)
+
+    await hass.services.async_call(
+        LIGHT_DOMAIN,
+        SERVICE_TURN_ON,
+        {ATTR_ENTITY_ID: "light.kitchen_ceiling_2"},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+
+    light_on = [
+        c
+        for c in calls
+        if c["domain"] == LIGHT_DOMAIN
+        and c["service"] == "turn_on"
+        and c["service_data"].get(ATTR_ENTITY_ID) == "light.kitchen_ceiling"
+    ]
+    assert len(light_on) == 1
+
+
+async def test_turn_on_turns_light_on_after_power_timeout(hass: HomeAssistant) -> None:
+    """A switch that never reports on must not block the light forever."""
+    await _setup_entry(
+        hass,
+        options={CONF_WAIT_FOR_POWER: True, CONF_POWER_TIMEOUT: 1},
+    )
+    assert await async_setup_component(hass, SWITCH_DOMAIN, {})
+    assert await async_setup_component(hass, TIMER_DOMAIN, {})
+    await hass.async_block_till_done()
+
+    calls = _record_service_calls(hass)
+
+    await hass.services.async_call(
+        LIGHT_DOMAIN,
+        SERVICE_TURN_ON,
+        {ATTR_ENTITY_ID: "light.kitchen_ceiling_2"},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+
+    light_on = [
+        c
+        for c in calls
+        if c["domain"] == LIGHT_DOMAIN
+        and c["service"] == "turn_on"
+        and c["service_data"].get(ATTR_ENTITY_ID) == "light.kitchen_ceiling"
+    ]
+    assert len(light_on) == 1
 
 
 async def test_turn_off_only_targets_controlled_light(hass: HomeAssistant) -> None:

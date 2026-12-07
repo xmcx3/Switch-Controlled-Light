@@ -9,7 +9,9 @@
                     "name": "Name",
                     "switches": "Required switches",
                     "timer": "Auto-close timer (optional)",
-                    "name_suffix": "Virtual light name suffix"
+                    "name_suffix": "Virtual light name suffix",
+                    "wait_for_power": "Wait for the switches to report on (optional)",
+                    "power_timeout": "Power timeout in seconds (optional)"
                 }
             },
             "light": {
@@ -34,10 +36,13 @@
             "init": {
                 "title": "Switch Controlled Light",
                 "description": "Update the switches, the optional auto-close timer and the virtual light name suffix. Use \"Add light\" and \"Remove light\" in the menu of this integration to add or remove controlled lights.",
+
                 "data": {
                     "switches": "Required switches",
                     "timer": "Auto-close timer (optional)",
-                    "name_suffix": "Virtual light name suffix"
+                    "name_suffix": "Virtual light name suffix",
+                    "wait_for_power": "Wait for the switches to report on (optional)",
+                    "power_timeout": "Power timeout in seconds (optional)"
                 }
             }
         }

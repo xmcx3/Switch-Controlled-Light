@@ -23,10 +23,13 @@ from .const import (
     CONF_CONTROL_LIGHTS,
     CONF_HIDE_CONTROL_LIGHT,
     CONF_NAME_SUFFIX,
+    CONF_POWER_TIMEOUT,
     CONF_SWITCHES,
+    CONF_WAIT_FOR_POWER,
     CONFIG_ENTRY_MINOR_VERSION,
     CONFIG_ENTRY_VERSION,
     DEFAULT_NAME_SUFFIX,
+    DEFAULT_POWER_TIMEOUT,
     DOMAIN,
     EVENT_TIMER_FINISHED,
     PLATFORMS,
@@ -53,6 +56,8 @@ class SharedConfig:
     timer_entity_id: str | None
     name_suffix: str
     control_lights: list[ControlledLight]
+    wait_for_power: bool = False
+    power_timeout: int = DEFAULT_POWER_TIMEOUT
 
 
 type SwitchControlledLightConfigEntry = ConfigEntry[SharedConfig]
@@ -71,6 +76,19 @@ def _name_suffix_of(entry: ConfigEntry) -> str:
     if isinstance(suffix, str) and suffix.strip():
         return suffix
     return DEFAULT_NAME_SUFFIX
+
+
+def _wait_for_power_of(entry: ConfigEntry) -> bool:
+    """Return whether the virtual light waits for the switches to report "on"."""
+    return bool(entry.options.get(CONF_WAIT_FOR_POWER, False))
+
+
+def _power_timeout_of(entry: ConfigEntry) -> int:
+    """Return the configured power timeout in seconds, falling back to the default."""
+    timeout = entry.options.get(CONF_POWER_TIMEOUT)
+    if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout > 0:
+        return int(timeout)
+    return DEFAULT_POWER_TIMEOUT
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: SwitchControlledLightConfigEntry) -> bool:
@@ -494,6 +512,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         timer_entity_id=timer_entity_id,
         name_suffix=_name_suffix_of(entry),
         control_lights=control_lights,
+        wait_for_power=_wait_for_power_of(entry),
+        power_timeout=_power_timeout_of(entry),
     )
 
     async def auto_close_switch(event: Event) -> None:

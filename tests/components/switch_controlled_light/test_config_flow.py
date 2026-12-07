@@ -18,8 +18,11 @@ try:
         CONF_CONTROL_LIGHTS,
         CONF_HIDE_CONTROL_LIGHT,
         CONF_NAME_SUFFIX,
+        CONF_POWER_TIMEOUT,
         CONF_SWITCHES,
+        CONF_WAIT_FOR_POWER,
         DEFAULT_NAME_SUFFIX,
+        DEFAULT_POWER_TIMEOUT,
         DOMAIN,
         SUBENTRY_TYPE_EDIT_LIGHTS,
     )
@@ -29,8 +32,11 @@ except ImportError:
         CONF_CONTROL_LIGHTS,
         CONF_HIDE_CONTROL_LIGHT,
         CONF_NAME_SUFFIX,
+        CONF_POWER_TIMEOUT,
         CONF_SWITCHES,
+        CONF_WAIT_FOR_POWER,
         DEFAULT_NAME_SUFFIX,
+        DEFAULT_POWER_TIMEOUT,
         DOMAIN,
         SUBENTRY_TYPE_EDIT_LIGHTS,
     )
@@ -154,12 +160,15 @@ async def test_create_entry(hass: HomeAssistant) -> None:
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == "Kitchen"
-    # The optional suffix falls back to the default when not submitted.
+    # The optional suffix falls back to the default when not submitted, and so
+    # do the power wait and its timeout.
     assert result["options"] == {
         CONF_NAME: "Kitchen",
         CONF_SWITCHES: ["switch.kitchen"],
         CONF_CLOSE_TIMER: "timer.kitchen_auto_off",
         CONF_NAME_SUFFIX: DEFAULT_NAME_SUFFIX,
+        CONF_WAIT_FOR_POWER: True,
+        CONF_POWER_TIMEOUT: DEFAULT_POWER_TIMEOUT,
         CONF_CONTROL_LIGHTS: [
             {
                 "entity_id": "light.kitchen_ceiling",

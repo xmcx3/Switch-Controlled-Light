@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -130,6 +131,8 @@ class SwitchControlledLight(LightEntity):
         self._timer_id = shared.timer_entity_id
         self._name_suffix = shared.name_suffix
         self._main_entity = main_entity
+        self._wait_for_power = shared.wait_for_power
+        self._power_timeout = shared.power_timeout
 
         # Until the controlled light has reported state we cannot derive
         # accurate capabilities; fall back to on/off as the safe default.
@@ -391,6 +394,87 @@ class SwitchControlledLight(LightEntity):
             context=self._context,
         )
 
+    def _switch_is_on(self, switch_id: str) -> bool:
+        """Return whether the switch reports "on"."""
+        state = self._hass.states.get(switch_id)
+        return state is not None and state.state == STATE_ON
+
+    def _control_light_is_available(self) -> bool:
+        """Return whether the controlled light can receive a command.
+
+        A light that lost power reports "unavailable". Home Assistant drops
+        service calls to an unavailable entity without raising an error
+        (``helpers/service.py`` skips entities that are not available), so the
+        command would be lost silently. The light has to be available again
+        before it can be turned on.
+        """
+        state = self._hass.states.get(self._control_light_entity_id)
+        return state is not None and state.state != STATE_UNAVAILABLE
+
+    async def _await_switch_power(self) -> None:
+        """Wait until the switches are powered and the light can be commanded.
+
+        A switch that powers a light needs a moment to actually energize it.
+        The light behind it can be unavailable during that window, and Home
+        Assistant drops service calls to unavailable entities without raising
+        an error, so turning it on too early loses the command silently.
+
+        This waits for the switches to report "on" and for the controlled
+        light to be available again. It gives up after the configured timeout,
+        so a switch that never reports "on" cannot block the light forever.
+        """
+        pending_switches = {
+            switch_id for switch_id in self._switch_entity_ids if not self._switch_is_on(switch_id)
+        }
+        light_unavailable = not self._control_light_is_available()
+
+        if not pending_switches and not light_unavailable:
+            return
+
+        _LOGGER.debug(
+            "Waiting before turning on %s: switches not on: %s, light unavailable: %s",
+            self._control_light_entity_id,
+            sorted(pending_switches),
+            light_unavailable,
+        )
+
+        event = asyncio.Event()
+
+        @callback
+        def _condition_reached(change: Event[EventStateChangedData]) -> None:
+            """Mark the wait as done once every condition is met."""
+            nonlocal light_unavailable
+            entity_id = change.data["entity_id"]
+            if entity_id == self._control_light_entity_id:
+                if self._control_light_is_available():
+                    light_unavailable = False
+            elif entity_id in pending_switches and self._switch_is_on(entity_id):
+                pending_switches.discard(entity_id)
+
+            if not pending_switches and not light_unavailable:
+                event.set()
+
+        unsub = async_track_state_change_event(
+            self._hass,
+            [*self._switch_entity_ids, self._control_light_entity_id],
+            _condition_reached,
+        )
+
+        try:
+            async with asyncio.timeout(self._power_timeout):
+                await event.wait()
+        except TimeoutError:
+            _LOGGER.warning(
+                "Switches and the controlled light were not ready within %s seconds. "
+                "Switches still off: %s, %s unavailable: %s",
+                self._power_timeout,
+                sorted(pending_switches),
+                self._control_light_entity_id,
+                not self._control_light_is_available(),
+            )
+        finally:
+            unsub()
+
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn the virtual light on by energizing switches and the controlled light."""
         service_data = {key: value for key, value in kwargs.items() if key in FORWARDED_ATTRIBUTES}
@@ -409,6 +493,22 @@ class SwitchControlledLight(LightEntity):
             blocking=True,
             context=self._context,
         )
+
+        if self._wait_for_power:
+            await self._await_switch_power()
+
+            if not self._control_light_is_available():
+                # Home Assistant drops service calls to an unavailable entity
+                # without raising an error, so the command would be lost
+                # silently. Sending it anyway would look like a success while
+                # the light stays dark.
+                _LOGGER.error(
+                    "Cannot turn on %s: the controlled light is unavailable, "
+                    "so Home Assistant dropped the command",
+                    self._control_light_entity_id,
+                )
+                return
+
         await self._hass.services.async_call(
             light_domain.DOMAIN,
             light_domain.SERVICE_TURN_ON,

@@ -26,10 +26,13 @@ from .const import (
     CONF_HIDE_CONTROL_LIGHT,
     CONF_MAIN_ENTITY,
     CONF_NAME_SUFFIX,
+    CONF_POWER_TIMEOUT,
     CONF_SWITCHES,
+    CONF_WAIT_FOR_POWER,
     CONFIG_ENTRY_MINOR_VERSION,
     CONFIG_ENTRY_VERSION,
     DEFAULT_NAME_SUFFIX,
+    DEFAULT_POWER_TIMEOUT,
     DOMAIN,
     SUBENTRY_TYPE_EDIT_LIGHTS,
 )
@@ -54,6 +57,14 @@ USER_SCHEMA = probatio.Schema(
             selector.EntitySelectorConfig(domain=timer_domain.DOMAIN)
         ),
         probatio.Optional(CONF_NAME_SUFFIX, default=DEFAULT_NAME_SUFFIX): selector.TextSelector(),
+        probatio.Optional(CONF_WAIT_FOR_POWER, default=True): selector.BooleanSelector(),
+        probatio.Optional(
+            CONF_POWER_TIMEOUT, default=DEFAULT_POWER_TIMEOUT
+        ): selector.NumberSelector(
+            selector.NumberSelectorConfig(
+                min=1, max=300, step=1, mode=selector.NumberSelectorMode.BOX
+            )
+        ),
     }
 )
 
@@ -81,6 +92,14 @@ OPTIONS_SCHEMA = probatio.Schema(
             selector.EntitySelectorConfig(domain=timer_domain.DOMAIN)
         ),
         probatio.Optional(CONF_NAME_SUFFIX, default=DEFAULT_NAME_SUFFIX): selector.TextSelector(),
+        probatio.Optional(CONF_WAIT_FOR_POWER, default=True): selector.BooleanSelector(),
+        probatio.Optional(
+            CONF_POWER_TIMEOUT, default=DEFAULT_POWER_TIMEOUT
+        ): selector.NumberSelector(
+            selector.NumberSelectorConfig(
+                min=1, max=300, step=1, mode=selector.NumberSelectorMode.BOX
+            )
+        ),
     }
 )
 
@@ -114,6 +133,15 @@ def _normalized_suffix(value: Any) -> str:
     if isinstance(value, str) and value.strip():
         return value
     return DEFAULT_NAME_SUFFIX
+
+
+def _normalized_timeout(value: Any) -> int:
+    """Return the configured power timeout in seconds, falling back to the default."""
+    if isinstance(value, bool):
+        return DEFAULT_POWER_TIMEOUT
+    if isinstance(value, (int, float)) and value >= 1:
+        return int(value)
+    return DEFAULT_POWER_TIMEOUT
 
 
 class SwitchControlledLightConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -153,6 +181,8 @@ class SwitchControlledLightConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             options = dict(user_input)
             options[CONF_NAME_SUFFIX] = _normalized_suffix(options.get(CONF_NAME_SUFFIX))
+            options[CONF_WAIT_FOR_POWER] = bool(options.get(CONF_WAIT_FOR_POWER, True))
+            options[CONF_POWER_TIMEOUT] = _normalized_timeout(options.get(CONF_POWER_TIMEOUT))
             timer = options.get(CONF_CLOSE_TIMER)
             if not isinstance(timer, str) or not timer:
                 options.pop(CONF_CLOSE_TIMER, None)
@@ -204,6 +234,8 @@ class SwitchControlledLightOptionsFlow(OptionsFlow):
             options = dict(self.config_entry.options)
             options[CONF_SWITCHES] = list(user_input.get(CONF_SWITCHES, []))
             options[CONF_NAME_SUFFIX] = _normalized_suffix(user_input.get(CONF_NAME_SUFFIX))
+            options[CONF_WAIT_FOR_POWER] = bool(user_input.get(CONF_WAIT_FOR_POWER, True))
+            options[CONF_POWER_TIMEOUT] = _normalized_timeout(user_input.get(CONF_POWER_TIMEOUT))
 
             timer = user_input.get(CONF_CLOSE_TIMER)
             if isinstance(timer, str) and timer:

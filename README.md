@@ -17,6 +17,9 @@ and effects — but is only considered *on* when every selected switch is on.
 - Mirrors all light attributes from the controlled entity (HS/RGB/RGBW/RGBWW
   color, color temperature, brightness, effects, transitions).
 - Reports `available` only when every tracked entity is available.
+- Optionally waits for the switches to report `on` and for the controlled light
+  to become available again before the light is turned on, so a switch that
+  powers the light has time to energize it.
 - Optional auto-close timer that switches the controlled switches off when the
   timer finishes.
 - One switch group can drive any number of lights.
@@ -55,6 +58,16 @@ You will be asked for:
   virtual lights to report `on`.
 - **Auto-close timer (optional)** — a `timer.*` entity that is restarted on
   every on/off action; when it finishes, the required switches are turned off.
+- **Wait for the switches to report `on` (optional)** — a switch that powers a
+  light needs a moment to actually energize it, and the light behind it can be
+  unavailable during that window. When this is enabled, the light is only turned
+  on after every required switch reports `on` and the controlled light is
+  available again. Enabled by default.
+- **Power timeout (optional)** — how long the light waits for the switches to
+  report `on` and for the controlled light to become available before it is
+  turned on anyway. A switch that never reports `on` (a broken entity, a
+  device that is offline) must not block the light forever. Defaults to 10
+  seconds.
 - **Virtual light name suffix (optional)** — appended to the controlled light's
   name to tell the virtual light apart from it. Defaults to `（受控）`.
 

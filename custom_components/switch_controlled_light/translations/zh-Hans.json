@@ -9,7 +9,9 @@
                     "name": "名称",
                     "switches": "必需的开关",
                     "timer": "自动关闭定时器(可选)",
-                    "name_suffix": "虚拟灯名称后缀"
+                    "name_suffix": "虚拟灯名称后缀",
+                    "wait_for_power": "等待开关变为开启(可选)",
+                    "power_timeout": "通电等待超时秒数(可选)"
                 }
             },
             "light": {
@@ -37,7 +39,9 @@
                 "data": {
                     "switches": "必需的开关",
                     "timer": "自动关闭定时器(可选)",
-                    "name_suffix": "虚拟灯名称后缀"
+                    "name_suffix": "虚拟灯名称后缀",
+                    "wait_for_power": "等待开关变为开启(可选)",
+                    "power_timeout": "通电等待超时秒数(可选)"
                 }
             }
         }
