@@ -22,11 +22,10 @@ and effects — but is only considered *on* when every selected switch is on.
 - **Wait for the switches to report `on` (optional)** — a switch that powers a
   light needs a moment to actually energize it, and the light behind it can be
   unavailable during that window. When this is enabled, the light is only turned
-  on after every required switch reports `on` and the controlled light is
-  available again. Enabled by default.
+  on after every required switch reports `on`. Enabled by default.
 - **Power timeout (optional)** — how long the light waits for the switches to
-  report `on` and for the controlled light to become available before it is
-  turned on anyway. Defaults to 10 seconds.
+  report `on` before it is turned on anyway, and how long it keeps retrying a
+  turn on that fails or does not take effect. Defaults to 10 seconds.
 
 The integration's menu has an entry to change the controlled lights without
 deleting the switch group:

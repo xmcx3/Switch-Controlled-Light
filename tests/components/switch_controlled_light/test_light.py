@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 from homeassistant import config_entries
 from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
     ATTR_HS_COLOR,
+    ColorMode,
+    LightEntity,
 )
 from homeassistant.components.light import (
     DOMAIN as LIGHT_DOMAIN,
@@ -24,7 +26,6 @@ from homeassistant.const import (
     SERVICE_TURN_ON,
     STATE_OFF,
     STATE_ON,
-    STATE_UNAVAILABLE,
 )
 from homeassistant.core import Event, HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
@@ -433,61 +434,88 @@ async def test_turn_on_waits_for_switches_to_report_on(hass: HomeAssistant) -> N
     assert len(light_on) == 1
 
 
-async def test_turn_on_waits_for_controlled_light_to_become_available(
+async def _register_controlled_light(
     hass: HomeAssistant,
-) -> None:
-    """The light is only turned on once the controlled light is available again."""
+    *,
+    failures: int = 0,
+    turns_on: bool = True,
+) -> list[Any]:
+    """Register the controlled light as a real light entity.
+
+    The controlled light is a real light entity, so a failure happens inside
+    the entity service machinery: the exception raised by the entity reaches
+    the caller of ``light.turn_on``, which is what the retry has to catch.
+
+    ``failures`` is the number of calls that fail before the light accepts the
+    command. With ``turn_on`` false the light accepts the call but keeps
+    reporting "off", which is the case of a command that never took effect.
+    """
+    attempts: list[Any] = []
+
+    class ControlledLight(LightEntity):
+        """A light whose turn on call can fail or have no effect."""
+
+        _attr_should_poll = False
+        _attr_is_on = False
+        _attr_name = "Kitchen Ceiling"
+        _attr_supported_color_modes: ClassVar[set[ColorMode]] = {ColorMode.ONOFF}
+        _attr_color_mode = ColorMode.ONOFF
+
+        async def async_turn_on(self, **kwargs: Any) -> None:
+            """Fail the first calls, then succeed."""
+            attempts.append(kwargs)
+            if len(attempts) <= failures:
+                raise RuntimeError("device unreachable")
+            if turns_on:
+                self._attr_is_on = True
+                self.async_write_ha_state()
+
+    entity = ControlledLight()
+    entity.hass = hass
+    entity.entity_id = "light.kitchen_ceiling"
+    hass.states.async_set(
+        entity.entity_id,
+        STATE_OFF,
+        {"friendly_name": "Kitchen Ceiling", "supported_color_modes": ["onoff"]},
+    )
+
+    # The entity is registered with the light platform, so the turn on
+    # service reaches it and its exception propagates to the caller.
+    component = hass.data["entity_components"][LIGHT_DOMAIN]
+    component._entities[entity.entity_id] = entity
+    for platform in component._platforms.values():
+        platform.entities[entity.entity_id] = entity
+        platform.domain_platform_entities[entity.entity_id] = entity
+    return attempts
+
+
+async def test_turn_on_retries_when_the_call_fails(hass: HomeAssistant) -> None:
+    """A failing turn on call is caught and sent again."""
     await _setup_entry(hass, options={CONF_WAIT_FOR_POWER: True})
     assert await async_setup_component(hass, SWITCH_DOMAIN, {})
     assert await async_setup_component(hass, TIMER_DOMAIN, {})
     await hass.async_block_till_done()
 
-    # The controlled light lost power and reports "unavailable". Home
-    # Assistant drops service calls to unavailable entities, so the light
-    # must not be commanded before it is available again.
     hass.states.async_set("switch.kitchen_b", STATE_ON, {})
-    hass.states.async_set("light.kitchen_ceiling", STATE_UNAVAILABLE, {})
     await hass.async_block_till_done()
 
-    calls = _record_service_calls(hass)
+    attempts = await _register_controlled_light(hass, failures=2)
 
-    task = hass.async_create_task(
-        hass.services.async_call(
-            LIGHT_DOMAIN,
-            SERVICE_TURN_ON,
-            {ATTR_ENTITY_ID: "light.kitchen_ceiling_2"},
-            blocking=True,
-        )
+    # The failure must not reach the caller: the retry swallows it.
+    await hass.services.async_call(
+        LIGHT_DOMAIN,
+        SERVICE_TURN_ON,
+        {ATTR_ENTITY_ID: "light.kitchen_ceiling_2"},
+        blocking=True,
     )
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
-
-    light_on = [
-        c
-        for c in calls
-        if c["domain"] == LIGHT_DOMAIN
-        and c["service"] == "turn_on"
-        and c["service_data"].get(ATTR_ENTITY_ID) == "light.kitchen_ceiling"
-    ]
-    assert light_on == []
-
-    # The light is available again, so the command can be delivered.
-    hass.states.async_set("light.kitchen_ceiling", STATE_OFF, {})
-    await task
     await hass.async_block_till_done()
 
-    light_on = [
-        c
-        for c in calls
-        if c["domain"] == LIGHT_DOMAIN
-        and c["service"] == "turn_on"
-        and c["service_data"].get(ATTR_ENTITY_ID) == "light.kitchen_ceiling"
-    ]
-    assert len(light_on) == 1
+    # The command was sent again until it worked.
+    assert len(attempts) == 3
 
 
-async def test_turn_on_skips_unavailable_controlled_light(hass: HomeAssistant) -> None:
-    """A controlled light that stays unavailable is not commanded at all."""
+async def test_turn_on_gives_up_after_the_power_timeout(hass: HomeAssistant) -> None:
+    """A turn on call that keeps failing is not retried forever."""
     await _setup_entry(
         hass,
         options={CONF_WAIT_FOR_POWER: True, CONF_POWER_TIMEOUT: 1},
@@ -497,10 +525,44 @@ async def test_turn_on_skips_unavailable_controlled_light(hass: HomeAssistant) -
     await hass.async_block_till_done()
 
     hass.states.async_set("switch.kitchen_b", STATE_ON, {})
-    hass.states.async_set("light.kitchen_ceiling", STATE_UNAVAILABLE, {})
     await hass.async_block_till_done()
 
+    attempts = await _register_controlled_light(hass, failures=100)
+
     calls = _record_service_calls(hass)
+
+    # The failure must not reach the caller even when the retry gives up.
+    await hass.services.async_call(
+        LIGHT_DOMAIN,
+        SERVICE_TURN_ON,
+        {ATTR_ENTITY_ID: "light.kitchen_ceiling_2"},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+
+    assert len(attempts) >= 1
+
+    # The timer is not restarted for a command that never succeeded.
+    timer_calls = [c for c in calls if c["domain"] == TIMER_DOMAIN]
+    assert timer_calls == []
+
+
+async def test_turn_on_retries_while_the_light_stays_off(hass: HomeAssistant) -> None:
+    """A call that does not fail but does not take effect is sent again."""
+    await _setup_entry(
+        hass,
+        options={CONF_WAIT_FOR_POWER: True, CONF_POWER_TIMEOUT: 3},
+    )
+    assert await async_setup_component(hass, SWITCH_DOMAIN, {})
+    assert await async_setup_component(hass, TIMER_DOMAIN, {})
+    await hass.async_block_till_done()
+
+    hass.states.async_set("switch.kitchen_b", STATE_ON, {})
+    await hass.async_block_till_done()
+
+    # The call succeeds, but the light keeps reporting "off": the command
+    # never reached it, so it has to be sent again.
+    attempts = await _register_controlled_light(hass, turns_on=False)
 
     await hass.services.async_call(
         LIGHT_DOMAIN,
@@ -510,19 +572,85 @@ async def test_turn_on_skips_unavailable_controlled_light(hass: HomeAssistant) -
     )
     await hass.async_block_till_done()
 
-    # The command would be dropped by Home Assistant anyway, so it is not sent.
-    light_on = [
-        c
-        for c in calls
-        if c["domain"] == LIGHT_DOMAIN
-        and c["service"] == "turn_on"
-        and c["service_data"].get(ATTR_ENTITY_ID) == "light.kitchen_ceiling"
-    ]
-    assert light_on == []
+    # The command was sent again while the light did not report "on".
+    assert len(attempts) > 1
 
-    # The timer is not restarted for a command that was never delivered.
-    timer_calls = [c for c in calls if c["domain"] == TIMER_DOMAIN]
-    assert timer_calls == []
+
+async def test_turn_on_stops_retrying_once_the_light_is_on(hass: HomeAssistant) -> None:
+    """The retry stops as soon as the light reports "on"."""
+    await _setup_entry(hass, options={CONF_WAIT_FOR_POWER: True})
+    assert await async_setup_component(hass, SWITCH_DOMAIN, {})
+    assert await async_setup_component(hass, TIMER_DOMAIN, {})
+    await hass.async_block_till_done()
+
+    hass.states.async_set("switch.kitchen_b", STATE_ON, {})
+    await hass.async_block_till_done()
+
+    attempts = await _register_controlled_light(hass, turns_on=True)
+
+    await hass.services.async_call(
+        LIGHT_DOMAIN,
+        SERVICE_TURN_ON,
+        {ATTR_ENTITY_ID: "light.kitchen_ceiling_2"},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+
+    # The light reported "on" right away, so the command was sent once.
+    assert len(attempts) == 1
+
+
+async def test_turn_on_does_not_retry_a_light_that_was_on(hass: HomeAssistant) -> None:
+    """A light that was already on is not retried."""
+    await _setup_entry(hass, options={CONF_WAIT_FOR_POWER: True})
+    assert await async_setup_component(hass, SWITCH_DOMAIN, {})
+    assert await async_setup_component(hass, TIMER_DOMAIN, {})
+    await hass.async_block_till_done()
+
+    hass.states.async_set("switch.kitchen_b", STATE_ON, {})
+    await hass.async_block_till_done()
+
+    attempts = await _register_controlled_light(hass, turns_on=False)
+
+    # The light was already on, so its state is no sign that the command was
+    # lost and the command is not sent again.
+    hass.states.async_set("light.kitchen_ceiling", STATE_ON, {})
+    await hass.async_block_till_done()
+
+    await hass.services.async_call(
+        LIGHT_DOMAIN,
+        SERVICE_TURN_ON,
+        {ATTR_ENTITY_ID: "light.kitchen_ceiling_2"},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+
+    assert len(attempts) == 1
+
+
+async def test_turn_on_does_not_retry_a_successful_call(hass: HomeAssistant) -> None:
+    """A call that works is not sent again."""
+    await _setup_entry(hass, options={CONF_WAIT_FOR_POWER: True})
+    assert await async_setup_component(hass, SWITCH_DOMAIN, {})
+    assert await async_setup_component(hass, TIMER_DOMAIN, {})
+    await hass.async_block_till_done()
+
+    hass.states.async_set("switch.kitchen_b", STATE_ON, {})
+    await hass.async_block_till_done()
+
+    attempts = await _register_controlled_light(hass, failures=0)
+
+    await hass.services.async_call(
+        LIGHT_DOMAIN,
+        SERVICE_TURN_ON,
+        {ATTR_ENTITY_ID: "light.kitchen_ceiling_2"},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+
+    # One call, no retry: the retry does not depend on the light reporting
+    # "on", only on the call failing.
+    assert len(attempts) == 1
 
 
 async def test_turn_on_without_wait_for_power_is_immediate(hass: HomeAssistant) -> None:

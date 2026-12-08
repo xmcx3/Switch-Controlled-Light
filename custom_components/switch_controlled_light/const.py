@@ -56,22 +56,25 @@ SUBENTRY_TYPE_LIGHT = "light"
 # the event name is spelled out here to stay compatible with both.
 EVENT_TIMER_FINISHED = "timer.finished"
 
-# Whether the virtual light waits for the switches to report "on" and for the
-# controlled light to become available again before it turns the light on.
+# Whether the virtual light waits for the switches to report "on" before it
+# turns the controlled light on.
 #
 # A switch entity reports "on" as soon as the command reached the device, but
 # a relay or a switch that powers a light needs a moment to actually energize.
-# The light behind it can be unavailable during that window, and Home Assistant
-# drops service calls to unavailable entities without raising an error, so
-# turning it on too early loses the command silently. Waiting for both
-# conditions removes that race.
+# The light behind it can be unavailable during that window, so turning it on
+# too early silently does nothing. Waiting for the switches to report "on"
+# removes that race.
 CONF_WAIT_FOR_POWER = "wait_for_power"
 
-# How long the virtual light waits for the switches to report "on" and for the
-# controlled light to become available before it turns the light on anyway. A
-# switch that never reports "on" (a broken entity, a device that is offline)
-# must not block the light forever.
+# How long the virtual light waits for the switches to report "on" before it
+# turns the controlled light on anyway, and how long it keeps retrying a turn
+# on that fails or does not take effect. A switch that never reports "on" (a
+# broken entity, a device that is offline) must not block the light forever.
 CONF_POWER_TIMEOUT = "power_timeout"
 
 # Default value of CONF_POWER_TIMEOUT in seconds.
 DEFAULT_POWER_TIMEOUT = 10
+
+# How long the virtual light waits before it sends the turn on command again
+# after the call failed or did not take effect.
+RETRY_DELAY = 2
