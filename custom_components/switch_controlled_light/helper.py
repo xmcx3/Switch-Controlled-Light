@@ -12,9 +12,10 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from homeassistant.components import timer as timer_domain
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
-from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.const import ATTR_ENTITY_ID, Platform
+from homeassistant.core import Context, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_registry import RegistryEntryHider
@@ -95,6 +96,31 @@ def _parse_controlled_lights(raw: Any) -> list[ControlledLight]:
         lights.append(light)
 
     return lights
+
+
+async def async_restart_timer(
+    hass: HomeAssistant,
+    timer_entity_id: str | None,
+    context: Context | None = None,
+) -> None:
+    """Restart the configured auto-close timer, if any."""
+    if not timer_entity_id:
+        return
+
+    await hass.services.async_call(
+        timer_domain.DOMAIN,
+        timer_domain.SERVICE_CANCEL,
+        {ATTR_ENTITY_ID: timer_entity_id},
+        blocking=True,
+        context=context,
+    )
+    await hass.services.async_call(
+        timer_domain.DOMAIN,
+        timer_domain.SERVICE_START,
+        {ATTR_ENTITY_ID: timer_entity_id},
+        blocking=True,
+        context=context,
+    )
 
 
 @callback

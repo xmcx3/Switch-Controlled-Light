@@ -27,6 +27,7 @@ from .const import (
     CONF_MAIN_ENTITY,
     CONF_NAME_SUFFIX,
     CONF_POWER_TIMEOUT,
+    CONF_PRE_POWER_SENSOR,
     CONF_SWITCHES,
     CONF_WAIT_FOR_POWER,
     CONFIG_ENTRY_MINOR_VERSION,
@@ -55,6 +56,9 @@ USER_SCHEMA = probatio.Schema(
         ),
         probatio.Optional(CONF_CLOSE_TIMER): selector.EntitySelector(
             selector.EntitySelectorConfig(domain=timer_domain.DOMAIN)
+        ),
+        probatio.Optional(CONF_PRE_POWER_SENSOR): selector.EntitySelector(
+            selector.EntitySelectorConfig(domain="binary_sensor")
         ),
         probatio.Optional(CONF_NAME_SUFFIX, default=DEFAULT_NAME_SUFFIX): selector.TextSelector(),
         probatio.Optional(CONF_WAIT_FOR_POWER, default=True): selector.BooleanSelector(),
@@ -90,6 +94,9 @@ OPTIONS_SCHEMA = probatio.Schema(
         ),
         probatio.Optional(CONF_CLOSE_TIMER): selector.EntitySelector(
             selector.EntitySelectorConfig(domain=timer_domain.DOMAIN)
+        ),
+        probatio.Optional(CONF_PRE_POWER_SENSOR): selector.EntitySelector(
+            selector.EntitySelectorConfig(domain="binary_sensor")
         ),
         probatio.Optional(CONF_NAME_SUFFIX, default=DEFAULT_NAME_SUFFIX): selector.TextSelector(),
         probatio.Optional(CONF_WAIT_FOR_POWER, default=True): selector.BooleanSelector(),
@@ -186,6 +193,9 @@ class SwitchControlledLightConfigFlow(ConfigFlow, domain=DOMAIN):
             timer = options.get(CONF_CLOSE_TIMER)
             if not isinstance(timer, str) or not timer:
                 options.pop(CONF_CLOSE_TIMER, None)
+            pre_power_sensor = options.get(CONF_PRE_POWER_SENSOR)
+            if not isinstance(pre_power_sensor, str) or not pre_power_sensor:
+                options.pop(CONF_PRE_POWER_SENSOR, None)
 
             match = {
                 CONF_NAME: options[CONF_NAME],
@@ -242,6 +252,11 @@ class SwitchControlledLightOptionsFlow(OptionsFlow):
                 options[CONF_CLOSE_TIMER] = timer
             else:
                 options.pop(CONF_CLOSE_TIMER, None)
+            pre_power_sensor = user_input.get(CONF_PRE_POWER_SENSOR)
+            if isinstance(pre_power_sensor, str) and pre_power_sensor:
+                options[CONF_PRE_POWER_SENSOR] = pre_power_sensor
+            else:
+                options.pop(CONF_PRE_POWER_SENSOR, None)
 
             return self.async_create_entry(title="", data=options)
 

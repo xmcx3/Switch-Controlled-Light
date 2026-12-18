@@ -20,8 +20,11 @@ and effects — but is only considered *on* when every selected switch is on.
 - Optionally waits for the switches to report `on` before the light is turned
   on, so a switch that powers the light has time to energize it, and retries a
   turn on that fails or does not take effect.
+- Optional pre-power trigger: when a chosen `binary_sensor` changes from `off`
+  to `on`, the switches are turned on ahead of time so the light is already
+  powered and online before it is turned on manually.
 - Optional auto-close timer that switches the controlled switches off when the
-  timer finishes.
+  timer finishes, unless a controlled light is still on.
 - One switch group can drive any number of lights.
 - The virtual light lives on the same device as the light it mirrors, so both
   show up together in the device page.
@@ -57,7 +60,14 @@ You will be asked for:
 - **Required switches** — one or more switches; every one must be on for the
   virtual lights to report `on`.
 - **Auto-close timer (optional)** — a `timer.*` entity that is restarted on
-  every on/off action; when it finishes, the required switches are turned off.
+  every on/off action; when it finishes, the required switches are turned off,
+  unless a controlled light is still on.
+- **Pre-power trigger binary sensor (optional)** — a `binary_sensor`; when it
+  changes from `off` to `on`, the required switches are turned on ahead of
+  time (and the auto-close timer is restarted). If all switches are already
+  `on`, nothing is done. A state coming from `unavailable` or restored at
+  startup does not trigger it. Combine several sensors or conditions into a
+  template binary sensor and select that instead.
 - **Wait for the switches to report `on` (optional)** — a switch that powers a
   light needs a moment to actually energize it, and the light behind it can be
   unavailable during that window. When this is enabled, the light is only turned

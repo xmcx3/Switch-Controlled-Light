@@ -75,6 +75,12 @@ CONF_POWER_TIMEOUT = "power_timeout"
 # Default value of CONF_POWER_TIMEOUT in seconds.
 DEFAULT_POWER_TIMEOUT = 10
 
+# Optional binary_sensor that pre-energizes the switches before the light is
+# turned on. When it goes from "off" to "on", the group's switches are turned
+# on so the controlled light is already powered and online when the light is
+# turned on later.
+CONF_PRE_POWER_SENSOR = "pre_power_sensor"
+
 # How long the virtual light waits before it sends the turn on command again
 # after the call failed or did not take effect.
 RETRY_DELAY = 2

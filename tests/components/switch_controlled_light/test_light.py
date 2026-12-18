@@ -45,6 +45,7 @@ try:
         CONF_HIDE_CONTROL_LIGHT,
         CONF_NAME_SUFFIX,
         CONF_POWER_TIMEOUT,
+        CONF_PRE_POWER_SENSOR,
         CONF_SWITCHES,
         CONF_WAIT_FOR_POWER,
         DEFAULT_NAME_SUFFIX,
@@ -62,6 +63,7 @@ except ImportError:
         CONF_HIDE_CONTROL_LIGHT,
         CONF_NAME_SUFFIX,
         CONF_POWER_TIMEOUT,
+        CONF_PRE_POWER_SENSOR,
         CONF_SWITCHES,
         CONF_WAIT_FOR_POWER,
         DEFAULT_NAME_SUFFIX,
@@ -708,6 +710,130 @@ async def test_turn_on_turns_light_on_after_power_timeout(hass: HomeAssistant) -
         and c["service_data"].get(ATTR_ENTITY_ID) == "light.kitchen_ceiling"
     ]
     assert len(light_on) == 1
+
+
+async def test_timer_finished_keeps_switches_on_while_light_is_on(
+    hass: HomeAssistant,
+) -> None:
+    """The timer does not cut power while the light is still on."""
+    await _setup_entry(hass)
+    assert await async_setup_component(hass, SWITCH_DOMAIN, {})
+    assert await async_setup_component(hass, TIMER_DOMAIN, {})
+    hass.states.async_set("switch.kitchen_b", STATE_ON, {})
+    await hass.async_block_till_done()
+
+    calls = _record_service_calls(hass)
+    hass.bus.async_fire("timer.finished", {ATTR_ENTITY_ID: "timer.kitchen_auto_off"})
+    await hass.async_block_till_done()
+
+    assert not [c for c in calls if c["domain"] == SWITCH_DOMAIN and c["service"] == "turn_off"]
+
+
+async def test_timer_finished_turns_switches_off_after_light_is_off(
+    hass: HomeAssistant,
+) -> None:
+    """The timer turns the switches off once the light is off."""
+    await _setup_entry(hass)
+    assert await async_setup_component(hass, SWITCH_DOMAIN, {})
+    assert await async_setup_component(hass, TIMER_DOMAIN, {})
+    hass.states.async_set("switch.kitchen_b", STATE_ON, {})
+    hass.states.async_set("light.kitchen_ceiling", STATE_OFF, {})
+    await hass.async_block_till_done()
+
+    calls = _record_service_calls(hass)
+    hass.bus.async_fire("timer.finished", {ATTR_ENTITY_ID: "timer.kitchen_auto_off"})
+    await hass.async_block_till_done()
+
+    switch_off = [c for c in calls if c["domain"] == SWITCH_DOMAIN and c["service"] == "turn_off"]
+    assert len(switch_off) == 1
+    assert switch_off[0]["service_data"][ATTR_ENTITY_ID] == [
+        "switch.kitchen_a",
+        "switch.kitchen_b",
+    ]
+
+
+async def test_pre_power_turns_on_off_switches_and_restarts_timer(
+    hass: HomeAssistant,
+) -> None:
+    """The trigger turns on the off switches and restarts the timer only."""
+    await _setup_entry(hass, options={CONF_PRE_POWER_SENSOR: "binary_sensor.hall_motion"})
+    assert await async_setup_component(hass, SWITCH_DOMAIN, {})
+    assert await async_setup_component(hass, TIMER_DOMAIN, {})
+    await hass.async_block_till_done()
+
+    hass.states.async_set("binary_sensor.hall_motion", STATE_OFF)
+    await hass.async_block_till_done()
+    calls = _record_service_calls(hass)
+
+    hass.states.async_set("binary_sensor.hall_motion", STATE_ON)
+    await hass.async_block_till_done()
+
+    switch_on = [c for c in calls if c["domain"] == SWITCH_DOMAIN and c["service"] == "turn_on"]
+    assert len(switch_on) == 1
+    assert switch_on[0]["service_data"][ATTR_ENTITY_ID] == ["switch.kitchen_b"]
+    timer_calls = [c for c in calls if c["domain"] == TIMER_DOMAIN]
+    assert [c["service"] for c in timer_calls] == ["cancel", "start"]
+    # Pre-power only energizes the switches; the light itself stays off.
+    assert not [c for c in calls if c["domain"] == LIGHT_DOMAIN]
+
+
+async def test_pre_power_is_noop_when_all_switches_are_on(hass: HomeAssistant) -> None:
+    """Nothing happens (not even a timer restart) when the switches are all on."""
+    await _setup_entry(hass, options={CONF_PRE_POWER_SENSOR: "binary_sensor.hall_motion"})
+    assert await async_setup_component(hass, SWITCH_DOMAIN, {})
+    assert await async_setup_component(hass, TIMER_DOMAIN, {})
+    await hass.async_block_till_done()
+
+    hass.states.async_set("switch.kitchen_b", STATE_ON, {})
+    hass.states.async_set("binary_sensor.hall_motion", STATE_OFF)
+    await hass.async_block_till_done()
+    calls = _record_service_calls(hass)
+
+    hass.states.async_set("binary_sensor.hall_motion", STATE_ON)
+    await hass.async_block_till_done()
+
+    assert calls == []
+
+
+async def test_pre_power_ignores_unavailable_and_on_to_off(hass: HomeAssistant) -> None:
+    """Only an off→on transition triggers; unavailable→on and on→off do not."""
+    await _setup_entry(hass, options={CONF_PRE_POWER_SENSOR: "binary_sensor.hall_motion"})
+    assert await async_setup_component(hass, SWITCH_DOMAIN, {})
+    assert await async_setup_component(hass, TIMER_DOMAIN, {})
+    await hass.async_block_till_done()
+
+    hass.states.async_set("binary_sensor.hall_motion", "unavailable")
+    await hass.async_block_till_done()
+    calls = _record_service_calls(hass)
+
+    hass.states.async_set("binary_sensor.hall_motion", STATE_ON)
+    await hass.async_block_till_done()
+    assert calls == []
+
+    hass.states.async_set("binary_sensor.hall_motion", STATE_OFF)
+    await hass.async_block_till_done()
+    calls.clear()
+
+    hass.states.async_set("binary_sensor.hall_motion", STATE_ON)
+    await hass.async_block_till_done()
+    switch_on = [c for c in calls if c["domain"] == SWITCH_DOMAIN and c["service"] == "turn_on"]
+    assert len(switch_on) == 1
+
+
+async def test_pre_power_without_sensor_does_nothing(hass: HomeAssistant) -> None:
+    """Without a configured trigger sensor, state changes do not pre-power."""
+    await _setup_entry(hass)
+    assert await async_setup_component(hass, SWITCH_DOMAIN, {})
+    assert await async_setup_component(hass, TIMER_DOMAIN, {})
+    await hass.async_block_till_done()
+
+    hass.states.async_set("binary_sensor.hall_motion", STATE_OFF)
+    await hass.async_block_till_done()
+    calls = _record_service_calls(hass)
+    hass.states.async_set("binary_sensor.hall_motion", STATE_ON)
+    await hass.async_block_till_done()
+
+    assert calls == []
 
 
 async def test_turn_off_only_targets_controlled_light(hass: HomeAssistant) -> None:

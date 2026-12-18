@@ -18,7 +18,11 @@ and effects — but is only considered *on* when every selected switch is on.
 - **Virtual light name suffix (optional)** — appended to the controlled light's
   name to tell the virtual light apart from it.
 - **Auto-close timer (optional)** — a `timer.*` entity that is restarted on
-  every on/off action; when it finishes, the required switches are turned off.
+  every on/off action; when it finishes, the required switches are turned off,
+  unless a controlled light is still on.
+- **Pre-power trigger binary sensor (optional)** — a `binary_sensor`; when it
+  changes from `off` to `on`, the required switches are turned on ahead of
+  time so the light is powered and online before it is turned on manually.
 - **Wait for the switches to report `on` (optional)** — a switch that powers a
   light needs a moment to actually energize it, and the light behind it can be
   unavailable during that window. When this is enabled, the light is only turned

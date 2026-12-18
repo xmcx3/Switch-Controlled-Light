@@ -9,13 +9,25 @@ from typing import Any
 
 from homeassistant.components import switch as switch_domain
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry, UnknownSubEntry
-from homeassistant.const import ATTR_ENTITY_ID, CONF_NAME, Platform
-from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.const import (
+    ATTR_ENTITY_ID,
+    CONF_NAME,
+    STATE_OFF,
+    STATE_ON,
+    Platform,
+)
+from homeassistant.core import (
+    Event,
+    EventStateChangedData,
+    HomeAssistant,
+    callback,
+)
 from homeassistant.data_entry_flow import AbortFlow
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.typing import ConfigType
 
 from .const import (
@@ -24,6 +36,7 @@ from .const import (
     CONF_HIDE_CONTROL_LIGHT,
     CONF_NAME_SUFFIX,
     CONF_POWER_TIMEOUT,
+    CONF_PRE_POWER_SENSOR,
     CONF_SWITCHES,
     CONF_WAIT_FOR_POWER,
     CONFIG_ENTRY_MINOR_VERSION,
@@ -38,6 +51,7 @@ from .const import (
 from .helper import (
     ControlledLight,
     async_attach_to_controlled_devices,
+    async_restart_timer,
     async_sync_control_light_visibility,
     async_unhide_all_control_lights,
     controlled_lights_of,
@@ -58,6 +72,7 @@ class SharedConfig:
     control_lights: list[ControlledLight]
     wait_for_power: bool = False
     power_timeout: int = DEFAULT_POWER_TIMEOUT
+    pre_power_sensor: str | None = None
 
 
 type SwitchControlledLightConfigEntry = ConfigEntry[SharedConfig]
@@ -89,6 +104,12 @@ def _power_timeout_of(entry: ConfigEntry) -> int:
     if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout > 0:
         return int(timeout)
     return DEFAULT_POWER_TIMEOUT
+
+
+def _pre_power_sensor_of(entry: ConfigEntry) -> str | None:
+    """Return the configured pre-power trigger binary_sensor, if any."""
+    sensor = entry.options.get(CONF_PRE_POWER_SENSOR)
+    return sensor if isinstance(sensor, str) and sensor else None
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: SwitchControlledLightConfigEntry) -> bool:
@@ -505,6 +526,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     timer_entity_id: str | None = options.get(CONF_CLOSE_TIMER)
     switch_entity_ids: list[str] = list(options.get(CONF_SWITCHES, []))
     control_lights = controlled_lights_of(entry)
+    pre_power_sensor = _pre_power_sensor_of(entry)
 
     entry.runtime_data = SharedConfig(
         name=name,
@@ -514,10 +536,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         control_lights=control_lights,
         wait_for_power=_wait_for_power_of(entry),
         power_timeout=_power_timeout_of(entry),
+        pre_power_sensor=pre_power_sensor,
     )
+
+    if pre_power_sensor:
+        await _async_setup_pre_power(
+            hass, entry, pre_power_sensor, switch_entity_ids, timer_entity_id
+        )
 
     async def auto_close_switch(event: Event) -> None:
         if event.data.get("entity_id") != timer_entity_id:
+            return
+        # Never cut power while a controlled light is still on. Turning the
+        # switch off under a lit light would either turn it off or, when the
+        # light restores its state after power returns, light it again later.
+        if any(
+            (state := hass.states.get(light.entity_id)) is not None and state.state == STATE_ON
+            for light in control_lights
+        ):
+            _LOGGER.debug(
+                "Timer %s finished while a controlled light of config entry %s is still on; "
+                "keeping switches on",
+                timer_entity_id,
+                entry.entry_id,
+            )
             return
         await hass.services.async_call(
             switch_domain.DOMAIN,
@@ -585,6 +627,72 @@ def _async_remove_legacy_shared_device(hass: HomeAssistant, entry: ConfigEntry) 
                 device.id,
                 entry.entry_id,
             )
+
+
+async def _async_setup_pre_power(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    sensor_entity_id: str,
+    switch_entity_ids: list[str],
+    timer_entity_id: str | None,
+) -> None:
+    """Pre-energize the switches when the trigger sensor turns on.
+
+    The sensor is a binary_sensor; only a real transition from ``off`` to
+    ``on`` triggers. A restored state at startup, or a state coming from
+    ``unavailable``/``unknown``, is ignored. When every switch already reports
+    ``on`` there is nothing to do and the auto-close timer is left untouched.
+    """
+
+    async def _pre_power_sensor_changed(event: Event[EventStateChangedData]) -> None:
+        old_state = event.data["old_state"]
+        new_state = event.data["new_state"]
+        if (
+            old_state is None
+            or old_state.state != STATE_OFF
+            or new_state is None
+            or new_state.state != STATE_ON
+        ):
+            return
+
+        switch_states = {switch_id: hass.states.get(switch_id) for switch_id in switch_entity_ids}
+        if all(state is not None and state.state == STATE_ON for state in switch_states.values()):
+            return
+
+        off_switches = [
+            switch_id
+            for switch_id, state in switch_states.items()
+            if state is not None and state.state == STATE_OFF
+        ]
+        if not off_switches:
+            _LOGGER.warning(
+                "Pre-power trigger %s turned on, but no switch of %s can be turned on",
+                sensor_entity_id,
+                entry.entry_id,
+            )
+            return
+
+        try:
+            await hass.services.async_call(
+                switch_domain.DOMAIN,
+                switch_domain.SERVICE_TURN_ON,
+                {ATTR_ENTITY_ID: off_switches},
+                blocking=True,
+            )
+        except Exception:
+            _LOGGER.warning(
+                "Could not pre-energize switches %s for config entry %s",
+                off_switches,
+                entry.entry_id,
+                exc_info=True,
+            )
+            return
+
+        await async_restart_timer(hass, timer_entity_id)
+
+    entry.async_on_unload(
+        async_track_state_change_event(hass, sensor_entity_id, _pre_power_sensor_changed)
+    )
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:

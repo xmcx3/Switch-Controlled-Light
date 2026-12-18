@@ -8,7 +8,6 @@ from typing import Any
 
 from homeassistant.components import light as light_domain
 from homeassistant.components import switch as switch_domain
-from homeassistant.components import timer as timer_domain
 from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
     ATTR_COLOR_MODE,
@@ -51,6 +50,7 @@ from homeassistant.helpers.event import async_track_state_change_event
 
 from . import SharedConfig
 from .const import DOMAIN, OPTION_WRITTEN_NAME, RETRY_DELAY
+from .helper import async_restart_timer
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -376,23 +376,7 @@ class SwitchControlledLight(LightEntity):
 
     async def _restart_timer(self) -> None:
         """Restart the configured auto-close timer, if any."""
-        if not self._timer_id:
-            return
-
-        await self._hass.services.async_call(
-            timer_domain.DOMAIN,
-            timer_domain.SERVICE_CANCEL,
-            {ATTR_ENTITY_ID: self._timer_id},
-            blocking=True,
-            context=self._context,
-        )
-        await self._hass.services.async_call(
-            timer_domain.DOMAIN,
-            timer_domain.SERVICE_START,
-            {ATTR_ENTITY_ID: self._timer_id},
-            blocking=True,
-            context=self._context,
-        )
+        await async_restart_timer(self._hass, self._timer_id, self._context)
 
     def _switch_is_on(self, switch_id: str) -> bool:
         """Return whether the switch reports "on"."""

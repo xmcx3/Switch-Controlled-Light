@@ -19,6 +19,7 @@ try:
         CONF_HIDE_CONTROL_LIGHT,
         CONF_NAME_SUFFIX,
         CONF_POWER_TIMEOUT,
+        CONF_PRE_POWER_SENSOR,
         CONF_SWITCHES,
         CONF_WAIT_FOR_POWER,
         DEFAULT_NAME_SUFFIX,
@@ -33,6 +34,7 @@ except ImportError:
         CONF_HIDE_CONTROL_LIGHT,
         CONF_NAME_SUFFIX,
         CONF_POWER_TIMEOUT,
+        CONF_PRE_POWER_SENSOR,
         CONF_SWITCHES,
         CONF_WAIT_FOR_POWER,
         DEFAULT_NAME_SUFFIX,
@@ -188,6 +190,50 @@ async def test_create_entry(hass: HomeAssistant) -> None:
     controlled = er.async_get(hass).async_get("light.kitchen_ceiling")
     assert controlled is not None
     assert controlled.hidden_by is RegistryEntryHider.INTEGRATION
+
+
+async def test_pre_power_sensor_can_be_configured_and_cleared(
+    hass: HomeAssistant,
+) -> None:
+    """The optional pre-power binary sensor is saved and can be removed again."""
+    hass.states.async_set("binary_sensor.hall_motion", "off")
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_NAME: "Kitchen",
+            CONF_SWITCHES: ["switch.kitchen"],
+            CONF_PRE_POWER_SENSOR: "binary_sensor.hall_motion",
+        },
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_CONTROL_LIGHTS: ["light.kitchen_ceiling"],
+            CONF_HIDE_CONTROL_LIGHT: True,
+        },
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["options"][CONF_PRE_POWER_SENSOR] == "binary_sensor.hall_motion"
+    await hass.async_block_till_done()
+
+    entry = hass.config_entries.async_get_entry(result["result"].entry_id)
+    assert entry is not None
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_SWITCHES: ["switch.kitchen"],
+        },
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert CONF_PRE_POWER_SENSOR not in entry.options
 
 
 async def test_light_step_requires_a_light(hass: HomeAssistant) -> None:
